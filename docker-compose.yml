@@ -1,0 +1,15 @@
+services:
+  app:
+    build: .
+    image: purrcana:latest
+    container_name: purrcana
+    ports:
+      - '8787:8787'
+    environment:
+      # 不填就进 MOCK 模式；也可以在网页 /settings 里填，存在数据库里，优先于这里
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-deepseek-chat}
+    volumes:
+      # SQLite 落在宿主机，容器重建不丢占卜记录
+      - ./data:/app/data
+    restart: unless-stopped

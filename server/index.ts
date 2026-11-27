@@ -1,4 +1,7 @@
 import { serve } from '@hono/node-server';
+import { serveStatic } from '@hono/node-server/serve-static';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { readings } from './routes/readings';
@@ -51,6 +54,24 @@ app.route('/api/readings', readings);
 app.route('/api/threads', threads);
 app.route('/api/users', users);
 app.route('/api/settings', settings);
+
+/**
+ * 生产构建后由同一个进程托管前端。
+ *
+ * 没有 dist 时什么都不挂，保持纯 API 服务——开发时前端跑在 Vite 的 5173，
+ * 通过代理访问这里，两条路互不干扰。构建过之后 8787 就能独立提供整站，
+ * 单容器部署才成立，不需要另配 nginx。
+ *
+ * 顺序要紧：必须放在所有 /api 路由之后，否则通配中间件会先接走接口请求。
+ */
+const distDir = join(process.cwd(), 'dist');
+const hasDist = existsSync(join(distDir, 'index.html'));
+
+if (hasDist) {
+  app.use('/*', serveStatic({ root: './dist' }));
+  // SPA 回退：刷新 /history 这类前端路由时，服务器上没有同名文件，交回 index.html
+  app.get('*', serveStatic({ root: './dist', path: 'index.html' }));
+}
 
 app.notFound((c) => c.json({ error: 'Not Found', path: c.req.path }, 404));
 
