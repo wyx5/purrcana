@@ -1,0 +1,211 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>cat process</title>
+<canvas id="cv"></canvas>
+<script>
+  /**
+   * 在浏览器里处理水彩猫：
+   * 1. 抹掉右下角的生成水印（从上方镜像取样 + 边缘羽化）
+   * 2. 白场校正：把纸底拉到接近纯白，这样 multiply 混合到页面底色上不会显出方块
+   * 3. 缩放到目标边长并导出 PNG
+   */
+  window.__out = null;
+  window.__info = null;
+
+  window.__run = async (srcPath, outSize) => {
+    const img = new Image();
+    img.src = srcPath;
+    await img.decode();
+
+    const W = img.naturalWidth;
+    const H = img.naturalHeight;
+    const cv = document.getElementById('cv');
+    cv.width = W;
+    cv.height = H;
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0);
+
+    const sample = (x, y, s = 24) => {
+      const d = ctx.getImageData(x, y, s, s).data;
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        r += d[i]; g += d[i + 1]; b += d[i + 2]; n++;
+      }
+      return [Math.round(r / n), Math.round(g / n), Math.round(b / n)];
+    };
+
+    const corners = [
+      sample(4, 4), sample(W - 28, 4), sample(4, H - 28), sample(W - 28, H - 28),
+    ];
+
+    // ---- 1. 修补水印：右下角区域，从上方镜像取样 ----
+    const box = { x0: 830, y0: 925, x1: W, y1: H };
+    const bw = box.x1 - box.x0;
+    const bh = box.y1 - box.y0;
+    const srcY = box.y0 - bh - 6;
+    const feather = 14;
+
+    const tmp = document.createElement('canvas');
+    tmp.width = bw;
+    tmp.height = bh;
+    const tctx = tmp.getContext('2d');
+    tctx.translate(0, bh);
+    tctx.scale(1, -1);
+    tctx.drawImage(cv, box.x0, srcY, bw, bh, 0, 0, bw, bh);
+
+    const mask = document.createElement('canvas');
+    mask.width = bw;
+    mask.height = bh;
+    const mctx = mask.getContext('2d');
+    const grad = mctx.createLinearGradient(0, 0, 0, feather);
+    grad.addColorStop(0, 'rgba(0,0,0,0)');
+    grad.addColorStop(1, 'rgba(0,0,0,1)');
+    mctx.fillStyle = grad;
+    mctx.fillRect(0, 0, bw, feather);
+    mctx.fillStyle = '#000';
+    mctx.fillRect(0, feather, bw, bh - feather);
+
+    tctx.setTransform(1, 0, 0, 1, 0, 0);
+    tctx.globalCompositeOperation = 'destination-in';
+    tctx.drawImage(mask, 0, 0);
+    ctx.drawImage(tmp, box.x0, box.y0);
+
+    // ---- 2. 白场校正 ----
+    const paper = [
+      Math.round(corners.reduce((s, c) => s + c[0], 0) / 4),
+      Math.round(corners.reduce((s, c) => s + c[1], 0) / 4),
+      Math.round(corners.reduce((s, c) => s + c[2], 0) / 4),
+    ];
+    const target = 253;
+    const k = paper.map((v) => target / v);
+
+    const id = ctx.getImageData(0, 0, W, H);
+    const d = id.data;
+    for (let i = 0; i < d.length; i += 4) {
+      d[i] = Math.min(255, d[i] * k[0]);
+      d[i + 1] = Math.min(255, d[i + 1] * k[1]);
+      d[i + 2] = Math.min(255, d[i + 2] * k[2]);
+    }
+    ctx.putImageData(id, 0, 0);
+
+    // ---- 2.5 抠背景：从四边向内漫水，遇到笔触停下 ----
+    // 水彩的白就是纸白，不能按颜色整体抠（会把猫身上的亮部一起吃掉）。
+    // 所以只处理"从画面外缘连通过来"的纸底，猫内部的白保持不透明。
+    const SW = 256;
+    const SH = 256;
+    const seen = new Uint8Array(SW * SH);
+    const bg = new Uint8Array(SW * SH);
+    const stack = [];
+    const TOL = 22;
+
+    // 在缩略图上判断连通性：缩放本身就是平均，纸纹和背景明暗不均都被抹平了，
+    // 只剩下真正被笔触围住的形状。原图上逐像素判断会被纸纹切成碎片。
+    const small = document.createElement('canvas');
+    small.width = SW;
+    small.height = SH;
+    const sctx = small.getContext('2d', { willReadFrequently: true });
+    sctx.imageSmoothingEnabled = true;
+    sctx.imageSmoothingQuality = 'high';
+    sctx.drawImage(cv, 0, 0, SW, SH);
+    const smallData = sctx.getImageData(0, 0, SW, SH);
+    const sd = smallData.data;
+
+    // 参照色取缩略图四角的实际值：缩放的 averaging 会让纸底偏离纯白，
+    // 沿用固定 253 会一开始就把整个背景判成"非背景"。
+    const smallSample = (x, y) => {
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let dy = 0; dy < 6; dy++) {
+        for (let dx = 0; dx < 6; dx++) {
+          const p = ((y + dy) * SW + (x + dx)) * 4;
+          r += sd[p]; g += sd[p + 1]; b += sd[p + 2]; n++;
+        }
+      }
+      return [r / n, g / n, b / n];
+    };
+    const sc = [
+      smallSample(0, 0), smallSample(SW - 6, 0),
+      smallSample(0, SH - 6), smallSample(SW - 6, SH - 6),
+    ];
+    const ref = [0, 1, 2].map((c) => sc.reduce((s, v) => s + v[c], 0) / 4);
+
+    const tryPush = (x, y) => {
+      const i = y * SW + x;
+      if (seen[i]) return;
+      seen[i] = 1;
+      const p = i * 4;
+      const diff = Math.max(
+        Math.abs(sd[p] - ref[0]),
+        Math.abs(sd[p + 1] - ref[1]),
+        Math.abs(sd[p + 2] - ref[2]),
+      );
+      if (diff > TOL) return;
+      bg[i] = 1;
+      stack.push(i);
+    };
+
+    for (let x = 0; x < SW; x++) {
+      tryPush(x, 0);
+      tryPush(x, SH - 1);
+    }
+    for (let y = 0; y < SH; y++) {
+      tryPush(0, y);
+      tryPush(SW - 1, y);
+    }
+
+    let filled = 0;
+    while (stack.length) {
+      const i = stack.pop();
+      filled++;
+      const x = i % SW;
+      const y = (i / SW) | 0;
+      if (x > 0) tryPush(x - 1, y);
+      if (x < SW - 1) tryPush(x + 1, y);
+      if (y > 0) tryPush(x, y - 1);
+      if (y < SH - 1) tryPush(x, y + 1);
+    }
+
+    // 把 256 的抠图结果放大回原尺寸，作为 alpha 蒙版
+    const maskC = document.createElement('canvas');
+    maskC.width = SW;
+    maskC.height = SH;
+    const maskCtx = maskC.getContext('2d');
+    const mimg = maskCtx.createImageData(SW, SH);
+    for (let i = 0; i < bg.length; i++) {
+      const p = i * 4;
+      mimg.data[p] = 255;
+      mimg.data[p + 1] = 255;
+      mimg.data[p + 2] = 255;
+      mimg.data[p + 3] = bg[i] ? 0 : 255;
+    }
+    maskCtx.putImageData(mimg, 0, 0);
+
+    const maskBig = document.createElement('canvas');
+    maskBig.width = W;
+    maskBig.height = H;
+    const bctx = maskBig.getContext('2d', { willReadFrequently: true });
+    bctx.imageSmoothingEnabled = true;
+    bctx.imageSmoothingQuality = 'high';
+    bctx.drawImage(maskC, 0, 0, W, H);
+    const md = bctx.getImageData(0, 0, W, H).data;
+
+    // 乘到原图的 alpha 上（保留笔触边缘原有的柔和过渡）
+    for (let i = 0; i < W * H; i++) {
+      const p = i * 4;
+      d[p + 3] = Math.round((d[p + 3] * md[p + 3]) / 255);
+    }
+    ctx.putImageData(id, 0, 0);
+
+    // ---- 3. 缩放导出 ----
+    const out = document.createElement('canvas');
+    out.width = outSize;
+    out.height = outSize;
+    const octx = out.getContext('2d');
+    octx.imageSmoothingEnabled = true;
+    octx.imageSmoothingQuality = 'high';
+    octx.drawImage(cv, 0, 0, outSize, outSize);
+
+    window.__info = { W, H, corners, paper, k, box, srcY, filled, ref, TOL, total: W * H };
+    window.__out = out.toDataURL('image/png');
+    return true;
+  };
+</script>

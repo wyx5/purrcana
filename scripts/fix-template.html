@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>FIX-PREVIEW</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #1a1a2e; padding: 20px; }
+  #grid { display: grid; grid-template-columns: repeat(1, 1fr); gap: 10px; }
+  .card-img { width: 100%; aspect-ratio: 3/4; object-fit: cover; border-radius: 4px; background: #333; }
+  #status { position: fixed; top: 10px; left: 10px; color: #0f0; font-size: 14px; background: rgba(0,0,0,0.8); padding: 8px; z-index: 100; }
+  body.all-loaded #status { opacity: 0; }
+  body.all-loaded { background: #2d5a2d; }
+</style>
+</head>
+<body>
+<div id="status">加载中...</div>
+<div id="grid"></div>
+<script>
+// 需要修复的牌索引: 10(命运之轮), 5(教皇), 59(宝剑十)
+const FIX_IDS = [57];
+const CARDS = ${JSON.stringify(cards)};
+const fixCards = FIX_IDS.map(i => CARDS[i]);
+
+const grid = document.getElementById('grid');
+const status = document.getElementById('status');
+let loadedCount = 0;
+const maxRetries = 30;
+
+function buildUrl(prompt, seed) {
+  const api = 'https://trae-api-cn.mchost.guru/api/ide/v1/text_to_image';
+  return api + '?prompt=' + encodeURIComponent(prompt) + '&image_size=portrait_4_3&seed=' + seed;
+}
+
+function loadCard(card) {
+  const img = document.createElement('img');
+  img.className = 'card-img';
+  img.alt = card.nameEn;
+  let retries = 0;
+
+  function tryLoad() {
+    const seed = Date.now() + '-' + Math.random().toString(36).slice(2);
+    img.src = buildUrl(card.prompt, seed);
+  }
+
+  img.onload = function() {
+    if (img.naturalWidth > 300 && img.naturalHeight > 400) {
+      loadedCount++;
+      status.textContent = '已加载 ' + loadedCount + '/' + fixCards.length;
+      checkAllLoaded();
+    } else {
+      retry();
+    }
+  };
+
+  img.onerror = retry;
+
+  function retry() {
+    retries++;
+    if (retries < maxRetries) {
+      setTimeout(tryLoad, 2000);
+    } else {
+      loadedCount++;
+      status.textContent = '已加载 ' + loadedCount + '/' + fixCards.length + ' (失败)';
+      checkAllLoaded();
+    }
+  }
+
+  tryLoad();
+  grid.appendChild(img);
+}
+
+function checkAllLoaded() {
+  if (loadedCount >= fixCards.length) {
+    // 延迟 3 秒确保图片完全渲染到 DOM
+    setTimeout(() => {
+      document.body.classList.add('all-loaded');
+      document.title = 'READY-FIX-' + loadedCount;
+    }, 3000);
+  }
+}
+
+fixCards.forEach(loadCard);
+</script>
+</body>
+</html>

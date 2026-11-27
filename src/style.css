@@ -1,0 +1,745 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ==========================================================================
+   Purrcana · 秘密花园
+   羊皮纸底 + 苔绿 + 旧金细框 + 植物边饰。像一本摊开的旧书，
+   颜色都带一点黄，绿是园子里苔藓的绿，不是屏幕上的绿。
+   ========================================================================== */
+
+/* 标题字：首屏那张封面里的字标就是这种高对比意大利体。
+   本地自托管，不依赖外网字体服务 —— 断网时退回 Constantia / Georgia。 */
+@font-face {
+  font-family: 'Cormorant Garamond';
+  font-style: italic;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/fonts/cormorant-italic-600.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Cormorant Garamond';
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/cormorant-italic-400.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Cormorant Garamond';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('/fonts/cormorant-500.woff2') format('woff2');
+}
+
+:root {
+  /* 页眉高度：首屏按一屏算高度时要扣掉它，见 .hero-band */
+  --nav-h: 74px;
+  /* 纸色以首屏那幅插画的画纸为准（实测左缘约 #E1D6C2 到 #ECE3D0）：
+     整站最大的色块是那幅画，页面底色跟着它走，画的边缘才不会浮出一条矩形 */
+  --paper: #F4ECD8;
+  --paper-card: #FBF5E6;
+  --rule: #DDCDA9;
+  --rule-soft: #E9DDC1;
+  --gold: #C0A05E;
+  --moss: #445439;
+  --moss-deep: #37452E;
+  --moss-soft: #88976C;
+  --shu: #AC5E45;
+  --ink: #2E3627;
+  --ink-soft: #4C5940;
+  --ink-mute: #7E8872;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* 页眉在 sm 以上换成 86px，首屏高度跟着改 */
+@media (min-width: 640px) {
+  :root {
+    --nav-h: 86px;
+  }
+}
+
+html, body, #app {
+  margin: 0;
+  padding: 0;
+  min-height: 100vh;
+  font-family: 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  color: var(--ink-soft);
+  background-color: var(--paper);
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* 页面底：最上面一层是水彩植物页边（白纸底靠 multiply 吃掉），
+   下面依次是若草光、金色暖光、四周暗角、羊皮纸渐变。
+   用 background-blend-mode 让图片和底色在同一元素内混合 —— 不依赖层叠上下文，
+   比给子元素加 mix-blend-mode 可靠得多。 */
+body {
+  background-image:
+    radial-gradient(1200px 620px at 50% -12%, rgba(201, 210, 180, 0.42), transparent 72%),
+    radial-gradient(900px 480px at 50% 112%, rgba(192, 160, 94, 0.16), transparent 70%),
+    radial-gradient(130% 95% at 50% 42%, transparent 58%, rgba(146, 126, 78, 0.55) 100%),
+    linear-gradient(180deg, #F8F1E3 0%, #F4ECD8 44%, #EDE3C9 100%);
+  background-attachment: fixed;
+}
+
+/* 页边植物：独立的固定图层，而不是 body 的背景层。
+   放在 body 背景里时，超长页面会按整页高度栅格化这张 1024 的图，
+   内存直接把渲染进程拖死（截长图时尤其明显）。 */
+.page-frame {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: url('/art/frame-leaves.webp') center / cover no-repeat;
+  mix-blend-mode: multiply;
+  opacity: 0.46;
+  /* 中心化开：正文永远落在干净的纸上，植物只在四周聚集 */
+  mask-image: radial-gradient(ellipse 74% 68% at 47% 43%, transparent 44%, #000 98%);
+  -webkit-mask-image: radial-gradient(ellipse 74% 68% at 47% 43%, transparent 44%, #000 98%);
+}
+
+/* #app 必须透明：它是 body 的直接子元素且铺满整页，
+   一旦带背景色就会把 body 的纸纹渐变和暗角整块盖掉 */
+#app {
+  background-color: transparent;
+}
+
+/* 纸张纤维：极淡噪点，是所有"旧纸感"的来源 */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0.06;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)'/%3E%3C/svg%3E");
+  mix-blend-mode: multiply;
+}
+
+::selection {
+  background: rgba(136, 151, 108, 0.28);
+  color: var(--ink);
+}
+
+/* 触屏上点按钮不要闪灰色方块，也不要 300ms 延迟 */
+button,
+a,
+summary {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button {
+  touch-action: manipulation;
+}
+
+/* 键盘焦点：金线，和页面里的细框同一套语言 */
+button:focus-visible,
+a:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid rgba(192, 160, 94, 0.8);
+  outline-offset: 3px;
+  border-radius: 3px;
+}
+
+/* ============ 排版基础 ============ */
+
+.font-display {
+  font-family: 'Cormorant Garamond', Constantia, Cambria, Georgia, 'Times New Roman', serif;
+}
+
+.font-serif-cn {
+  font-family: 'Songti SC', 'Source Han Serif SC', 'Noto Serif CJK SC', SimSun, STSong, Georgia, serif;
+}
+
+/* 小字标签：大间距 + 大写，印刷品感 */
+.label {
+  font-size: 10.5px;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: var(--ink-mute);
+  font-weight: 500;
+}
+
+.label-cn {
+  font-size: 11px;
+  letter-spacing: 0.34em;
+  color: var(--ink-mute);
+}
+
+/* 页眉小字：金色衬线斜体，像书页上的题献 */
+.eyebrow {
+  font-family: Constantia, Cambria, Georgia, serif;
+  font-style: italic;
+  font-size: 14px;
+  letter-spacing: 0.26em;
+  color: var(--gold);
+}
+
+/* 细金线：短横线装饰 */
+.rule-gold {
+  display: block;
+  width: 44px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--gold), transparent);
+}
+
+.rule-full {
+  height: 1px;
+  background: var(--rule);
+  border: 0;
+}
+
+/* 章节号：一二三 */
+.chapter-no {
+  font-family: Constantia, Cambria, Georgia, serif;
+  font-size: 11px;
+  letter-spacing: 0.28em;
+  color: var(--gold);
+}
+
+/* 章节头：编号 + 标题 + 拖尾细线 */
+.chapter-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 22px;
+}
+
+.chapter-title {
+  font-size: 11px;
+  letter-spacing: 0.3em;
+  color: var(--ink-mute);
+}
+
+.chapter-rule {
+  flex: 1;
+  height: 0;
+  border-top: 1px solid var(--rule);
+  opacity: 0.8;
+}
+
+/* 居中装饰分隔：长线 + 星芒 + 文字 + 星芒 + 长线 */
+.orn-line {
+  display: block;
+  height: 1px;
+  width: 70px;
+  background: linear-gradient(90deg, transparent, rgba(192, 160, 94, 0.75));
+}
+
+.orn-line.right {
+  background: linear-gradient(270deg, transparent, rgba(192, 160, 94, 0.75));
+}
+
+.orn-star {
+  color: var(--gold);
+  font-size: 9px;
+  line-height: 1;
+}
+
+/* ============ 按钮 ============ */
+
+/* 主按钮：苔绿药丸 + 金色内描边。形状与参考图的 "Begin Your Journey" 一致，
+   但保留实心深色，作为页面上唯一的高对比锚点 */
+.btn-ink {
+  @apply relative inline-flex items-center justify-center gap-2
+         px-8 py-3 rounded-full
+         bg-moss-800 text-paper-50
+         text-[13.5px] tracking-[0.14em] font-normal
+         border border-moss-900
+         transition-all duration-300
+         hover:bg-moss-900 hover:shadow-lift
+         active:translate-y-px
+         disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-moss-800;
+  box-shadow: inset 0 0 0 1px rgba(222, 203, 160, 0.45);
+}
+
+.btn-ink:hover {
+  box-shadow: inset 0 0 0 1px rgba(222, 203, 160, 0.62), 0 6px 20px -8px rgba(46, 54, 39, 0.45);
+}
+
+/* 奶油药丸：参考图首屏那个按钮的复原 —— 淡金填充、细金边、黛绿字 */
+.btn-cream {
+  @apply relative inline-flex items-center justify-center gap-2.5
+         px-10 py-3.5 rounded-full
+         text-[14.5px] tracking-[0.18em] font-normal
+         transition-all duration-300
+         active:translate-y-px
+         disabled:opacity-45 disabled:cursor-not-allowed;
+  color: #3D4A33;
+  background: linear-gradient(180deg, #FDF8E9 0%, #F2E6C8 100%);
+  border: 1px solid rgba(158, 131, 78, 0.85);
+  box-shadow:
+    inset 0 0 0 3px rgba(253, 249, 238, 0.8),
+    0 3px 10px -4px rgba(62, 74, 51, 0.28);
+}
+
+.btn-cream:hover {
+  background: linear-gradient(180deg, #FFFCF2 0%, #F7EDD3 100%);
+  border-color: rgba(138, 112, 62, 1);
+  box-shadow:
+    inset 0 0 0 3px rgba(255, 252, 244, 0.95),
+    0 8px 20px -8px rgba(62, 74, 51, 0.35);
+}
+
+/* 次按钮：奶油底 + 苔绿细框 */
+.btn-line {
+  @apply relative inline-flex items-center justify-center gap-2
+         px-8 py-3 rounded-full
+         bg-paper-50/60 text-ink-700
+         text-[13.5px] tracking-[0.14em] font-normal
+         border border-moss-500/45
+         transition-all duration-300
+         hover:border-gold-500 hover:text-gold-800 hover:bg-gold-50
+         active:translate-y-px
+         disabled:opacity-45 disabled:cursor-not-allowed;
+}
+
+/* 文字型按钮：只有下划线，用于次要动作 */
+.btn-text {
+  @apply inline-flex items-center gap-1.5 text-[12.5px] tracking-wide text-ink-500
+         border-b border-transparent pb-0.5
+         transition-all duration-200
+         hover:text-moss-700 hover:border-gold-500;
+}
+
+/* 导航链接 */
+.nav-link {
+  @apply relative text-ink-600 transition-colors duration-200;
+}
+
+.nav-link::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  right: 50%;
+  bottom: -5px;
+  height: 1px;
+  background: var(--gold);
+  transition: left 0.3s ease, right 0.3s ease;
+}
+
+.nav-link:hover {
+  color: var(--moss-deep);
+}
+
+.nav-link:hover::after,
+.nav-link.router-link-exact-active::after {
+  left: 0;
+  right: 0;
+}
+
+.nav-link.router-link-exact-active {
+  color: var(--moss-deep);
+}
+
+/* ============ 纸卡：奶油底 + 金色双框，这是整套视觉的骨架 ============ */
+
+.panel {
+  @apply relative bg-paper-50 rounded-[4px];
+  border: 1px solid rgba(158, 131, 78, 0.45);
+  box-shadow: 0 1px 2px rgba(46, 54, 39, 0.05), 0 22px 44px -34px rgba(46, 54, 39, 0.4);
+  background-image: linear-gradient(180deg, #FEFAF0 0%, #FCF6E4 100%);
+}
+
+.panel::after {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  border: 1px solid rgba(192, 160, 94, 0.3);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.panel-quiet {
+  @apply relative bg-paper-50/70 rounded-[4px];
+  border: 1px solid rgba(68, 84, 57, 0.16);
+}
+
+.sheet {
+  @apply panel;
+}
+
+.sheet-quiet {
+  @apply panel-quiet;
+}
+
+/* ============ 水彩插画 ============ */
+
+/* 生成的插画右下角带一枚淡灰水印，容器内轻微放大把它挤出画面。
+   插画本身四周留白很大，放大 6% 看不出裁切。 */
+.art-frame {
+  position: relative;
+  overflow: hidden;
+}
+
+.art-frame > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+/* 留白多的主体（猫、花束）：等比contain + 轻微放大避开角上水印 */
+.art-contain {
+  object-fit: contain;
+  transform: scale(1.06);
+}
+
+/* 满幅场景（夜景、牌桌）：铺满容器 */
+.art-cover {
+  object-fit: cover;
+  transform: scale(1.05);
+}
+
+/* 拱形画框：上圆下方，参考图里四张主题卡的形状 */
+.arch {
+  border-radius: 999px 999px 4px 4px;
+}
+
+/* ============ 首屏：整幅原图 ============ */
+
+/* 首屏就是那张画本身——标题、中文、导航、按钮都画在图里，
+   所以上面不叠任何文字，也不裁：整幅按原比例放进一屏。
+   屏幕比 16:9 更方时，多出来的地方是页面纸色，像装裱留的边。 */
+.hero-screen {
+  display: grid;
+  place-items: center;
+  min-height: 100svh;
+}
+
+.hero-cover {
+  position: relative;
+  width: min(100vw, calc(100svh * 1.7768));
+  aspect-ratio: 1672 / 941;
+}
+
+.hero-cover-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+  -webkit-user-drag: none;
+  /* 屏幕比画面更方（4:3、16:10）时，上下会露出页面纸色。
+     给画面四边压一道极浅的羽化，让画"化"进纸里，而不是切出一条矩形。
+     画本身不动：坐标、构图、文字都保持原样。 */
+  -webkit-mask-image:
+    linear-gradient(180deg, transparent 0%, #000 2.6%, #000 97.4%, transparent 100%),
+    linear-gradient(90deg, transparent 0%, #000 1.8%, #000 98.2%, transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(180deg, transparent 0%, #000 2.6%, #000 97.4%, transparent 100%),
+    linear-gradient(90deg, transparent 0%, #000 1.8%, #000 98.2%, transparent 100%);
+  mask-composite: intersect;
+}
+
+/* 图里的字是画上去的，点不到。这里按位置叠一层透明热点，
+   让那三处导航和那枚按钮真的能点——看起来仍然只是那张画。 */
+.hero-hotspots {
+  position: absolute;
+  inset: 0;
+}
+
+.hotspot {
+  position: absolute;
+  left: var(--l);
+  top: var(--t);
+  width: var(--w);
+  height: var(--h);
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background-color: transparent;
+  cursor: pointer;
+  transition: background-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.hotspot:hover {
+  background-color: rgba(201, 168, 106, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(201, 168, 106, 0.4);
+}
+
+.hotspot:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+/* 手机上这张图按宽度放只有 220 高，图里的字缩到不能读，
+   热点也小到点不中。改成原图整幅照放，真正的入口放在图下面一行。 */
+.hero-mobile-bar {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  /* 16:9 的图在竖屏上只有 220 高，硬铺满一屏会剩一大片空。
+     把"图 + 入口"整体放到屏幕中间，空出来的上下就是留白，看着是刻意的 */
+  .home-view {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-height: 100svh;
+    /* 整体往上提一档：竖屏下封面不高，底部又有一行题记，
+       不这么做上半屏会空得发飘 */
+    padding-bottom: 4.5rem;
+  }
+
+  .hero-screen {
+    display: block;
+    min-height: 0;
+  }
+
+  .hero-cover {
+    width: 100vw;
+  }
+
+  .hero-hotspots {
+    display: none;
+  }
+
+  .hero-mobile-bar {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.95rem;
+    padding: 1.15rem 1.25rem 1.5rem;
+  }
+}
+
+/* 次级页面：内容在视口里垂直居中，一屏放得下，不用往下滚 */
+.page-shell {
+  display: flex;
+  align-items: center;
+  min-height: calc(100svh - var(--nav-h) - 96px);
+}
+
+/* ============ 塔罗牌 ============ */
+
+.tarot-card {
+  perspective: 1200px;
+  /* 尺寸由 --card-w / --card-h 决定：牌桌在窄屏上把这两个变量调小，
+     一排三张就不用换行。单个组件仍可用 size 属性给 sm / lg 覆盖。 */
+  width: var(--card-w, 144px);
+  height: var(--card-h, 224px);
+  cursor: pointer;
+  transition: transform 0.45s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.tarot-card:hover {
+  transform: translateY(-5px);
+}
+
+.tarot-card-inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transition: transform 0.85s cubic-bezier(0.4, 0.2, 0.2, 1);
+  transform-style: preserve-3d;
+}
+
+.tarot-card.flipped .tarot-card-inner {
+  transform: rotateY(180deg);
+}
+
+.tarot-card-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  border-radius: 3px;
+  overflow: hidden;
+  box-shadow: 0 1px 2px rgba(46, 54, 39, 0.06), 0 12px 26px -20px rgba(46, 54, 39, 0.4);
+}
+
+/* 卡背图：牌堆顶牌与单张牌背面共用同一张，换图只改这里 */
+.card-back-image {
+  background-image: url('/cards/back.jpg');
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-color: #EFE8D2;
+}
+
+/* 牌背：复古花卉星象图。图片自带米色描边与金线，不再叠 CSS 双线框 */
+.tarot-card-back {
+  border: 0;
+}
+
+/* 牌面：羊皮纸白 */
+.tarot-card-front {
+  transform: rotateY(180deg);
+  background: var(--paper-card);
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid rgba(68, 84, 57, 0.2);
+}
+
+/* 逆位：不旋转整张牌，只把插画画面倒过来，底部牌名与正逆位标记保持正着读 */
+.tarot-card.reversed .tarot-card-front {
+  transform: rotateY(180deg);
+}
+
+.tarot-card.reversed .tarot-card-front img {
+  transform: rotate(180deg);
+}
+
+/* 空位 */
+.card-slot {
+  width: var(--card-w, 140px);
+  height: var(--card-h, 220px);
+  border-radius: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 14px;
+}
+
+.card-slot-active {
+  border: 1px dashed var(--gold);
+  background: rgba(227, 232, 212, 0.5);
+  animation: slotPulse 2.4s ease-in-out infinite;
+}
+
+.card-slot-idle {
+  border: 1px dashed var(--rule);
+  background: rgba(253, 248, 233, 0.55);
+}
+
+/* 牌桌：一整副牌摊开的那块台面。
+   牌的大小跟着屏幕走 —— 三张牌在最窄的手机上也要排成一行，
+   否则会折成 2+1，位置语义（过去/现在/未来）就读不出来了。 */
+.spread-table {
+  --card-w: 144px;
+  --card-h: 224px;
+}
+
+@media (max-width: 900px) {
+  .spread-table {
+    --card-w: 118px;
+    --card-h: 184px;
+  }
+}
+
+@media (max-width: 700px) {
+  .spread-table {
+    --card-w: 96px;
+    --card-h: 150px;
+  }
+}
+
+@media (max-width: 430px) {
+  .spread-table {
+    --card-w: 82px;
+    --card-h: 128px;
+  }
+}
+
+/* 提问页：宽屏时「猫 + 题词」在左、「问题面板」在右，
+   一屏之内看得到「开始占卜」；手机上仍然上下叠。 */
+.divination-ask {
+  display: grid;
+  gap: 1.75rem;
+  max-width: 62rem;
+  margin: 0 auto;
+}
+
+@media (min-width: 1024px) {
+  .divination-ask {
+    grid-template-columns: 0.7fr 1fr;
+    align-items: center;
+    gap: 3.5rem;
+    /* 两栏在视口里居中，别让整块贴着页眉、下面空一大片 */
+    min-height: calc(100svh - var(--nav-h) - 190px);
+  }
+}
+
+@keyframes slotPulse {
+  0%, 100% { border-color: rgba(192, 160, 94, 0.35); }
+  50% { border-color: rgba(192, 160, 94, 0.9); }
+}
+
+/* ============ 牌堆 ============ */
+
+.deck-shuffle {
+  animation: shuffle 0.6s ease-in-out;
+}
+
+@keyframes shuffle {
+  0%, 100% { transform: translateX(0) rotate(0deg); }
+  25% { transform: translateX(-5px) rotate(-1.5deg); }
+  75% { transform: translateX(5px) rotate(1.5deg); }
+}
+
+/* ============ 表单 ============ */
+
+.field {
+  @apply w-full rounded-[6px] bg-paper-50 border border-paper-400
+         text-ink-800 placeholder:text-ink-300
+         transition-colors duration-200
+         focus:outline-none focus:border-moss-500;
+}
+
+.field:focus {
+  box-shadow: 0 0 0 3px rgba(136, 151, 108, 0.14);
+}
+
+/* ============ 弹窗 ============ */
+
+.modal-overlay {
+  @apply fixed inset-0 z-50 flex items-center justify-center p-6;
+  background: rgba(43, 54, 36, 0.32);
+  backdrop-filter: blur(3px);
+  animation: fadeIn 0.24s ease-out;
+}
+
+.modal-content {
+  @apply relative bg-paper-50 rounded-[10px]
+         max-w-lg w-full max-h-[85vh] overflow-y-auto;
+  border: 1px solid rgba(68, 84, 57, 0.24);
+  box-shadow: 0 24px 64px -24px rgba(46, 54, 39, 0.45);
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes slideUp {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* ============ 滚动条 ============ */
+
+::-webkit-scrollbar {
+  width: 9px;
+}
+
+::-webkit-scrollbar-track {
+  background: #F5EDDA;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #CBB994;
+  border-radius: 0;
+  border: 2px solid #F5EDDA;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--moss-soft);
+}
+
+/* ============ 链接 ============ */
+
+a {
+  color: inherit;
+  text-decoration: none;
+}

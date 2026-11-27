@@ -1,0 +1,181 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>art process</title>
+<canvas id="cv"></canvas>
+<script>
+  /**
+   * 处理水彩插画：
+   * 1. 裁掉四边（生成图右下角有淡灰水印）
+   * 2. 把生成器画进图片的"伪透明棋盘格"抹成纯白（白 → 可用 multiply 融进纸底）
+   * 3. 导出 PNG
+   *
+   * 棋盘格是两种精确颜色：纯白 255 与中性灰 ~204。奶油色的猫毛、米色纸纹
+   * 都不满足"中性且恰好等于 204"，所以按这两个色值精确匹配，不会伤到画。
+   */
+  window.__out = null;
+  window.__info = null;
+
+  /**
+   * outSize 既可以是数字（导出正方形，给猫咪/图案贴纸用），
+   * 也可以是 "1440x960" 这样的字符串（满幅插画不能拉成正方形）。
+   */
+  window.__run = async (srcPath, outSize, cropRatio, alpha, paperMin = 244, outType = 'image/png') => {
+    const img = new Image();
+    img.src = srcPath;
+    await img.decode();
+
+    const W0 = img.naturalWidth;
+    const H0 = img.naturalHeight;
+    const cx = Math.round(W0 * cropRatio);
+    const cy = Math.round(H0 * cropRatio);
+    const W = W0 - cx * 2;
+    const H = H0 - cy * 2;
+
+    const cv = document.getElementById('cv');
+    cv.width = W;
+    cv.height = H;
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, cx, cy, W, H, 0, 0, W, H);
+
+    const id = ctx.getImageData(0, 0, W, H);
+    const d = id.data;
+
+    // 统计四角 48x48 的色值分布，先看看棋盘格到底是什么颜色
+    const hist = new Map();
+    const scan = (x0, y0) => {
+      for (let y = y0; y < y0 + 48; y++) {
+        for (let x = x0; x < x0 + 48; x++) {
+          const p = (y * W + x) * 4;
+          const key = `${d[p]},${d[p + 1]},${d[p + 2]}`;
+          hist.set(key, (hist.get(key) ?? 0) + 1);
+        }
+      }
+    };
+    scan(0, 0);
+    scan(W - 48, 0);
+    scan(0, H - 48);
+    scan(W - 48, H - 48);
+    const top = [...hist.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
+
+    // 实测棋盘格两色是 (251,249,247) 与 (225,221,219)：都接近中性、足够亮。
+    // 奶油色猫毛 (240,232,215) 的 r-b 差到 25，会被这条判据排除在外。
+    let cleared = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      const mx = Math.max(r, g, b);
+      const mn = Math.min(r, g, b);
+      const neutral = mx - mn <= 12;
+      const notWarm = r - b <= 12;
+      const bright = mn >= 210;
+      if (neutral && notWarm && bright) {
+        d[i] = 255; d[i + 1] = 255; d[i + 2] = 255;
+        cleared++;
+      }
+    }
+    ctx.putImageData(id, 0, 0);
+
+    // ---- 3. 把与画面外缘连通的纸白镂空（真正的透明）----
+    // 不能用 mix-blend-mode：main 有 z-10 层叠上下文，正片叠底的背景是空的，
+    // 白底会原样留下一个白方块。所以必须真的做成 alpha。
+    if (alpha) {
+      const SW = 256, SH = 256;
+      const small = document.createElement('canvas');
+      small.width = SW; small.height = SH;
+      const sctx = small.getContext('2d', { willReadFrequently: true });
+      sctx.imageSmoothingEnabled = true;
+      sctx.imageSmoothingQuality = 'high';
+      sctx.drawImage(cv, 0, 0, SW, SH);
+      const sd = sctx.getImageData(0, 0, SW, SH).data;
+
+      const bg = new Uint8Array(SW * SH);
+      const seen = new Uint8Array(SW * SH);
+      const stack = [];
+      const isPaper = (p) => Math.min(sd[p], sd[p + 1], sd[p + 2]) >= paperMin;
+
+      const push = (x, y) => {
+        const i = y * SW + x;
+        if (seen[i]) return;
+        seen[i] = 1;
+        if (!isPaper(i * 4)) return;
+        bg[i] = 1;
+        stack.push(i);
+      };
+      for (let x = 0; x < SW; x++) { push(x, 0); push(x, SH - 1); }
+      for (let y = 0; y < SH; y++) { push(0, y); push(SW - 1, y); }
+      while (stack.length) {
+        const i = stack.pop();
+        const x = i % SW, y = (i / SW) | 0;
+        if (x > 0) push(x - 1, y);
+        if (x < SW - 1) push(x + 1, y);
+        if (y > 0) push(x, y - 1);
+        if (y < SH - 1) push(x, y + 1);
+      }
+
+      // 残留的白色噪点：抹棋盘格时有些像素没被覆盖，成了孤立的小岛。
+      // 在 256 网格上做一次连通域标记，面积过小的不透明块直接归为背景。
+      const label = new Int32Array(SW * SH).fill(-1);
+      const areas = [];
+      for (let i = 0; i < SW * SH; i++) {
+        if (bg[i] || label[i] >= 0) continue;
+        const idc = areas.length;
+        let area = 0;
+        const queue = [i];
+        label[i] = idc;
+        while (queue.length) {
+          const j = queue.pop();
+          area++;
+          const x = j % SW, y = (j / SW) | 0;
+          const nbr = [x > 0 ? j - 1 : -1, x < SW - 1 ? j + 1 : -1, y > 0 ? j - SW : -1, y < SH - 1 ? j + SW : -1];
+          for (const k of nbr) {
+            if (k >= 0 && !bg[k] && label[k] < 0) { label[k] = idc; queue.push(k); }
+          }
+        }
+        areas.push(area);
+      }
+      for (let i = 0; i < SW * SH; i++) {
+        if (label[i] >= 0 && areas[label[i]] < 16) bg[i] = 1;
+      }
+
+      const maskC = document.createElement('canvas');
+      maskC.width = SW; maskC.height = SH;
+      const mctx = maskC.getContext('2d');
+      const mimg = mctx.createImageData(SW, SH);
+      for (let i = 0; i < bg.length; i++) {
+        const p = i * 4;
+        mimg.data[p] = 255; mimg.data[p + 1] = 255; mimg.data[p + 2] = 255;
+        mimg.data[p + 3] = bg[i] ? 0 : 255;
+      }
+      mctx.putImageData(mimg, 0, 0);
+
+      const big = document.createElement('canvas');
+      big.width = W; big.height = H;
+      const bctx = big.getContext('2d', { willReadFrequently: true });
+      bctx.imageSmoothingEnabled = true;
+      bctx.imageSmoothingQuality = 'high';
+      bctx.drawImage(maskC, 0, 0, W, H);
+      const md = bctx.getImageData(0, 0, W, H).data;
+      for (let i = 0; i < W * H; i++) {
+        const p = i * 4;
+        d[p + 3] = Math.round((d[p + 3] * md[p + 3]) / 255);
+      }
+      ctx.putImageData(id, 0, 0);
+      window.__bgCount = bg.reduce((s, v) => s + v, 0);
+    }
+
+    const [outW, outH] = String(outSize).includes('x')
+      ? String(outSize).split('x').map(Number)
+      : [Number(outSize), Number(outSize)];
+
+    const out = document.createElement('canvas');
+    out.width = outW;
+    out.height = outH;
+    const octx = out.getContext('2d');
+    octx.imageSmoothingEnabled = true;
+    octx.imageSmoothingQuality = 'high';
+    octx.drawImage(cv, 0, 0, outW, outH);
+
+    window.__info = { W0, H0, W, H, outW, outH, cropRatio, cleared, alpha: !!alpha, bgCount: window.__bgCount ?? 0, total: W * H, top };
+    window.__out = out.toDataURL(outType, 0.92);
+    return true;
+  };
+</script>

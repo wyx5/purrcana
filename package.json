@@ -1,0 +1,46 @@
+{
+  "name": "taluo",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc -b && vite build",
+    "typecheck:server": "tsc -p tsconfig.server.json",
+    "preview": "vite preview",
+    "server": "node --experimental-sqlite --env-file-if-exists=.env.local --import tsx server/index.ts",
+    "server:watch": "node --experimental-sqlite --env-file-if-exists=.env.local --import tsx --watch server/index.ts",
+    "smoke": "node --experimental-sqlite --import tsx server/scripts/smoke.ts",
+    "lore:check": "node --experimental-sqlite --import tsx server/scripts/lore-check.ts",
+    "agent:check": "node --experimental-sqlite --env-file-if-exists=.env.local --import tsx server/scripts/agent-check.ts",
+    "check": "npm run typecheck:server && npm run build && npm run lore:check && npm run agent:check && npm run smoke",
+    "cards:build": "node scripts/build-cards.mjs"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.6",
+    "@langchain/core": "^1.3.5",
+    "@langchain/langgraph": "^1.7.1",
+    "@langchain/openai": "^1.8.0",
+    "autoprefixer": "^10.6.2",
+    "hono": "^4.13.16",
+    "langchain": "^1.6.2",
+    "nanoid": "^6.0.2",
+    "openai": "^7.50.0",
+    "pinia": "^4.1.0",
+    "postcss": "^8.5.32",
+    "tailwindcss": "^3.4.19",
+    "vue": "^3.5.13",
+    "vue-router": "^4.6.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "@vitejs/plugin-vue": "^5.2.3",
+    "@vue/tsconfig": "^0.7.0",
+    "sharp": "^0.35.5",
+    "tsx": "^4.23.15",
+    "typescript": "~5.8.3",
+    "vite": "^6.3.5",
+    "vue-tsc": "^2.2.8"
+  }
+}

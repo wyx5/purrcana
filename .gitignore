@@ -1,0 +1,43 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# 本地数据库与密钥
+data/
+.env
+.env.local
+
+# 牌面源图：216 MB，由 scripts/build-cards.mjs 处理成 public/cards 下的 WebP 后才入库
+# 原图单独备份，不进版本控制
+picture/
+
+# 素材转换前的源文件：线上只引用 webp / jpg，这些 PNG 留在本地即可
+public/art/*.png
+public/art/raw/
+public/cat/*.png
+
+# 测试产物
+screenshots/
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.trae
+.workbuddy
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

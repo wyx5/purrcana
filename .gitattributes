@@ -1,0 +1,10 @@
+* text=auto eol=lf
+
+# 二进制：不要做行尾转换，也不要尝试 diff
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.webp  binary
+*.ico   binary
+*.woff2 binary
+*.woff  binary
