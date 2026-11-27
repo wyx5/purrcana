@@ -2,6 +2,8 @@
 
 **领域语料增强的 LLM 塔罗解读应用**
 
+[![CI](https://github.com/wyx5/purrcana/actions/workflows/ci.yml/badge.svg)](https://github.com/wyx5/purrcana/actions/workflows/ci.yml)
+
 ![封面](public/art/cover.jpg)
 
 78 张牌，每一张都是水彩插画。抽牌、洗牌、翻牌是可复现的；解读由 DeepSeek 生成，
