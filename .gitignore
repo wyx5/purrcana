@@ -13,13 +13,14 @@ dist-ssr
 *.local
 
 # 本地数据库与密钥
-data/
+# 必须锚定根目录：写 data/ 会把 src/data/ 整目录也忽略掉，源码就进不了仓库
+/data/
 .env
 .env.local
 
 # 牌面源图：216 MB，由 scripts/build-cards.mjs 处理成 public/cards 下的 WebP 后才入库
 # 原图单独备份，不进版本控制
-picture/
+/picture/
 
 # 素材转换前的源文件：线上只引用 webp / jpg，这些 PNG 留在本地即可
 public/art/*.png
