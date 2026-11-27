@@ -1,5 +1,80 @@
-# Vue 3 + TypeScript + Vite
+# Purrcana · 普尔卡纳
 
-This template should help get you started developing with Vue 3 and TypeScript in Vite. The template uses Vue 3 `<script setup>` SFCs, check out the [script setup docs](https://v3.vuejs.org/api/sfc-script-setup.html#sfc-script-setup) to learn more.
+**领域语料增强的 LLM 塔罗解读应用**
 
-Learn more about the recommended Project Setup and IDE Support in the [Vue Docs TypeScript Guide](https://vuejs.org/guide/typescript/overview.html#project-setup).
+![封面](public/art/cover.jpg)
+
+78 张牌，每一张都是水彩插画。抽牌、洗牌、翻牌是可复现的；解读由 DeepSeek 生成，
+但它不是凭空发挥——每张牌怎么读，先来自一套自建的 109 段语料库。
+
+| 层 | 选型 |
+|---|---|
+| 前端 | Vue 3.5 · TypeScript 5.8 · Vite 6 · Pinia · Tailwind 3.4 |
+| 后端 | Hono 4 · `node:sqlite`（WAL、版本化迁移）· zod 4 |
+| 模型 | DeepSeek Chat · openai SDK · LangChain `createAgent` · LangGraph `MemorySaver` |
+| 检索 | SQLite FTS5 虚拟表 · 中文单字/双字 n-gram 切分 |
+| 工程 | vue-tsc · tsx · GitHub Actions |
+
+## 快速开始
+
+```bash
+npm install
+npm run server   # 后端 8787
+npm run dev      # 前端 5173
+```
+
+打开 `http://localhost:5173/settings` 填 API Key。不填也能跑完整流程——解读会返回
+标注清楚的模拟文本，用来验证「抽牌 → 解读 → 落库 → 渲染」这条链路。
+
+前端必须用 `localhost` 而不是 `127.0.0.1`，Vite 只监听了 IPv6。
+
+## 三个设计决定
+
+**检索用 FTS5，不用向量库。**
+语料是 109 段结构化文本，查询多是「逆位怎么读」「宫廷牌指人还是指态度」这类明确命题，
+词法检索足够准，还能给出确切出处。为了这个体量引入第三方向量服务或本地 embedding 模型，
+换来的模糊匹配收益抵不过成本。切词自己做：中文单字 + 相邻双字，查询侧剔除虚词，
+AND 命中加权 ×1.35、标题命中 ×1.45，OR 兜底。
+
+**抽牌必须可复现。**
+服务端用 seed 抽牌并落库，同一 seed 重放同一副牌。历史记录里的牌永远还原得回来——
+「随机」和「可审计」不冲突，抽牌随机，但结果可复现。
+
+**解读与追问拆成两条链路。**
+首轮解读按 `cardId` 精确注入牌面读法，确定性信息不交给关键词猜测；
+追问走独立 agent + `MemorySaver`，记住这次抽了什么牌、前面说过什么。
+两条链路共用同一套 prompt 装配与语料检索。
+
+<img src="docs/assets/fan.webp" width="720" alt="扇形选牌">
+
+## 校验
+
+```bash
+npm run check
+```
+
+一条命令跑完 57 项：前端类型检查与构建、后端类型检查、语料检索 10 项、
+Agent 调度 9 项、接口回归 38 项。CI 上每次推送自动执行。
+
+接口回归用独立临时库，跑完自动清理，不碰主库。
+
+## 项目结构
+
+```
+src/           前端：7 个页面、10 个组件、Pinia store、API 封装
+server/
+  routes/      23 个 REST 与 SSE 接口
+  agent/       LangChain agent：解读、追问、工具注册
+  lib/         抽牌、语料检索、模型客户端、计费
+  lore/        109 段解读语料（markdown，段头带元信息）
+  db/          迁移脚本，靠 PRAGMA user_version 递增
+scripts/       牌面素材管线、CDP 截图与调试脚本
+docs/          ARCHITECTURE.md：数据模型、API 契约、prompt 结构
+```
+
+## 更多
+
+架构、数据模型、prompt 设计、成本控制都在 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
+
+牌面素材源图不在仓库里：78 张原图共 216 MB，经等比缩放、2:3 居中裁切与 WebP 编码
+压到 8.85 MB 后放在 `public/cards/`，由 `npm run cards:build` 生成。
