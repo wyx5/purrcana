@@ -137,12 +137,13 @@ CREATE TABLE messages (
 
 > schema v3 追加 `followups` 表（追问对话记录，见 5.1 节），外键级联删除。
 > schema v5 追加 `app_settings` 表（运行期可改的配置，目前是模型 key / 接口地址 / 模型名，见 5.2 节）。
+> schema v6 给 `users` 加 `username` / `password_hash` / `is_admin`，追加 `sessions` 表（见 3.2 节）。
 
 「每个用户维护自己的信息和数据」这句要求里，其实裹着三个不同的东西，混在一起会把结构做歪：
 
 | 概念 | 回答的问题 | 落地 |
 |---|---|---|
-| 账号 | 你是谁 | `users.id`（当前是单机 `local`，没有密码） |
+| 账号 | 你是谁 | `users.username` + `users.password_hash` + `sessions`（schema v6） |
 | 画像 | 解牌需要知道你的哪些事 | `users` 表的画像字段 |
 | 归属 | 这条记录属于谁 | `readings.user_id` / `threads.user_id`（NOT NULL） |
 
@@ -186,6 +187,42 @@ server/db/migrations/002_users.sql   用户层 + 重建归属列
 
 ---
 
+### 3.2 认证：把「你是谁」从请求头换成会话
+
+上一版把身份放在 localStorage 的 `meowcana_user_id` 里，随 `X-User-Id` 头发给服务端。行级隔离（`user_id` 列、复合索引）那时已经做好了，缺的是最后一步：**证明你是你**。任何人把那个头改成别人的 id，就能读走对方的全部记录。
+
+v6 补上这一层：
+
+```sql
+ALTER TABLE users ADD COLUMN username      TEXT;
+ALTER TABLE users ADD COLUMN password_hash TEXT;
+ALTER TABLE users ADD COLUMN is_admin      INTEGER NOT NULL DEFAULT 0;
+
+-- 部分索引：只有真正带用户名的才算账号，单机时代那条 local 占位行不参与唯一性
+CREATE UNIQUE INDEX idx_users_username ON users(username) WHERE username IS NOT NULL;
+
+CREATE TABLE sessions (
+  token_hash   TEXT PRIMARY KEY,        -- sha256(token) 的十六进制，不是 token 本身
+  user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at   INTEGER NOT NULL,
+  expires_at   INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL         -- 只在排查时用，每分钟最多写一次
+);
+```
+
+几条取舍：
+
+- **不引 bcrypt / jsonwebtoken。** `node:crypto` 的 `scrypt`（N=16384, r=8, p=1，64 字节 key）强度足够，比对用 `timingSafeEqual`。会话表比 JWT 多一个好处：退出登录是真的失效，不是等它过期。
+- **库里不存 token。** 存 `sha256(token)`。库文件泄露时，拿到的哈希无法反推出能用的 token。
+- **token 放 httpOnly Cookie**（`SameSite=Lax`，30 天）。前端拿不到，也不需要知道；`COOKIE_SECURE=1` 时自动加 `Secure`，上 HTTPS 只改这一个环境变量。
+- **鉴权收敛到 `currentUserId(c)` 一处**：读不到会话就抛 `HTTPException(401)`，由 `app.onError` 转成 `{ error }`。所以每个业务路由都不写「没登录怎么办」，也就漏不掉。
+- **失败计数防撞库**：同一用户名 10 分钟内错 8 次就锁到窗口结束。进程内存实现——局域网自用不需要 Redis。账号不存在时也跑一次哈希校验，抹平「用户名存不存在」的时间差。
+- **首个注册账号继承历史**：单机时代所有记录挂在 `user_id = 'local'` 下，直接注册会让用户以为数据丢了。所以第一个账号注册时把 `readings` / `threads` / `daily_usage` 一并改挂过去、画像字段用 `COALESCE` 合并（不能直接赋值，否则会把刚填的称呼抹成 null），然后删掉那条 `local` 占位行。
+
+**权限边界。** 业务数据按 `user_id` 隔离，谁登录谁说了算；模型 Key 属于整台服务、不属于某个账号，所以 `PUT /api/settings/llm` 和测试连接都要过 `requireAdmin()`，普通用户只读（服务端拒绝，前端同时把表单禁用）。
+
+---
+
 ## 4. 抽牌算法（必须确定性）
 
 前端 `Math.random` 抽的牌没法复现，历史回看会对不上。改为服务端用种子驱动：
@@ -226,6 +263,11 @@ export function drawCards(spread: SpreadType, seed: number) {
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
+| GET | `/api/auth/state` | 公开：有没有账号、我登没登录（登录页用它决定默认停在哪一栏） |
+| POST | `/api/auth/register` | 注册并直接下发会话 cookie；首个账号成为管理员并继承历史数据 |
+| POST | `/api/auth/login` | 登录；同用户名 10 分钟内错 8 次返回 429 |
+| POST | `/api/auth/logout` | 退出：删库里的会话行 + 清 cookie，token 立即失效 |
+| GET | `/api/auth/me` | 会话对应的用户；没会话 401 |
 | POST | `/api/readings` | 创建占卜（服务端抽牌并落库，可挂到某个线索） |
 | POST | `/api/readings/:id/interpret` | 生成解读，幂等；自动带上该线索的历史 |
 | POST | `/api/readings/:id/interpret/stream` | 生成解读（SSE）：progress 事件推工具调用进度，done 推最终结果 |
@@ -244,7 +286,7 @@ export function drawCards(spread: SpreadType, seed: number) {
 | GET | `/api/users/me` | 当前用户画像（不存在则自动建） |
 | PATCH | `/api/users/me` | 更新画像：称呼、生日、语气、关注领域、背景 |
 
-**用户识别。** 所有接口都按用户过滤：不带 `x-user-id` 头时归到 `LOCAL_USER_ID`（默认 `local`）。这个头**没有鉴权**，能被随意伪造，只有服务只监听 localhost 时才算安全；要上公网必须先补真正的认证，否则知道别人 id 就能读别人的记录。越权访问统一返回 404 而不是 403，避免泄露「这条记录存在」。
+**用户识别。** 身份只认 `purr_session` cookie：`currentUserId(c)` 解出 `user_id`，解不出来就 401。早期版本的 `x-user-id` 头已经去掉——它没有证明力，等于数据隔离没有锁。所有业务查询都带 `user_id` 条件，越权访问统一返回 404 而不是 403，避免泄露「这条记录存在」。模型配置的写操作额外要过 `requireAdmin()`。
 
 **创建占卜**
 
@@ -345,7 +387,7 @@ CREATE TABLE app_settings (
 
 - `GET` 只回掩码（`sk-ab…7890`），表单里的 key 输入框永远留空，明文不会再出现在页面上。
 - 「清除」必须显式传空串或 `null`；字段缺省代表不改。前端把留空当「保持原样」，避免点保存误删。
-- 接口只监听本机，没有认证——能打开这个页面的人都能改这项设置。接登录前不要往公网暴露。
+- 写操作要过 `requireAdmin()`：key 属于整台服务，不属于某个账号。普通用户读得到状态（知道现在能不能正常解牌），但改不了，前端同时把表单禁用。
 - 「测试连接」用当前已保存的配置发 `max_tokens: 8` 的请求，SDK 的原始报错按状态码翻译成
   「该改什么」（401 → key 无效、404 → 地址或模型名不对、429 → 额度用尽）。
 
@@ -593,22 +635,24 @@ DAILY_BUDGET_CNY=2
 
 | 文件 | 改动 |
 |---|---|
-| `vite.config.ts` | `server.proxy['/api'] → 127.0.0.1:8787`，前端只写相对路径 |
-| `src/api/client.ts` | **新增**：fetch 封装、`X-User-Id` 注入、错误归一化、9 个接口方法 |
+| `vite.config.ts` | `server.proxy['/api'] → 127.0.0.1:8787`，前端只写相对路径；`host: '0.0.0.0'` 让局域网设备连得上 |
+| `src/api/client.ts` | **新增**：fetch 封装、错误归一化、接口方法；会话靠 `credentials: 'same-origin'` 自动带 cookie，不再注入任何身份头 |
 | `src/types/index.ts` | **新增** `InterpretPayload` / `ApiReading` / `ApiUser` / `UsageToday` |
-| `src/stores/user.ts` | **新增**：当前档案、档案列表、切换与新建 |
+| `src/stores/user.ts` | **新增**：会话状态、登录/注册/退出、画像更新；不再维护「本地档案列表」 |
+| `src/router/index.ts` | **新增**：全局守卫，未登录跳 `/login` 并带上 `next` 回跳地址 |
 | `src/stores/tarot.ts` | 抽牌改服务端：`startDivination()` → `POST /api/readings`；`drawCard()` 变为「揭示已抽好的牌」；`saveToHistory()` 删除（服务端已落库）；`history` 改 `ApiReading[]`，新增 `refreshHistory()` |
 | `src/views/DivinationView.vue` | `startDivination` 改 async、按钮加 loading/disabled、错误提示 |
 | `src/views/InterpretationView.vue` | 挂载时 `POST /:id/interpret`；新增整体解读、关键词、与上次的联系、建议/提醒区块；单牌区显示 AI 解读，静态牌义折叠保留 |
 | `src/views/HistoryView.vue` | 数据源换 `GET /api/readings`；删除/清空走 API；新增加载与错误态 |
-| `src/components/UserSwitcher.vue` | **新增**：左下角档案切换面板，切换后清空当前占卜并重拉历史 |
+| `src/views/LoginView.vue` | **新增**：登录 / 注册双栏，注册时二次确认密码；建立后清空上一位用户留在内存里的牌阵与历史 |
+| `src/components/UserSwitcher.vue` | **重写**：原来的「本机档案切换」换成账号面板——看我是谁、改称呼、退出登录 |
 | `server/routes/readings.ts` | 新增 `DELETE /:id` 与 `DELETE /`（清空），均按 user_id 过滤 |
 
 `TarotCard.vue`、`CardDeck.vue`、`TarotCat.vue`、牌库数据**一行未动**。
 
 **一个容易忽略的点**：服务端现在一次抽完整个牌阵，但 UX 仍是「点一次翻一张」。二者的差值在 `serverCards`（服务端返回的全副牌）与 `drawnCards`（已揭示的牌）——动画节奏留在前端，随机与落库在服务端。
 
-**尚未做**：线索（threads）选择器、`outcome` 回填入口、注册登录。
+**尚未做**：线索（threads）选择器、`outcome` 回填入口。
 
 ---
 

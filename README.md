@@ -13,9 +13,10 @@
 |---|---|
 | 前端 | Vue 3.5 · TypeScript 5.8 · Vite 6 · Pinia · Tailwind 3.4 |
 | 后端 | Hono 4 · `node:sqlite`（WAL、版本化迁移）· zod 4 |
+| 认证 | scrypt 加盐哈希 · 服务端会话表 · httpOnly Cookie |
 | 模型 | DeepSeek Chat · openai SDK · LangChain `createAgent` · LangGraph `MemorySaver` |
 | 检索 | SQLite FTS5 虚拟表 · 中文单字/双字 n-gram 切分 |
-| 工程 | vue-tsc · tsx · GitHub Actions |
+| 工程 | vue-tsc · tsx · GitHub Actions · Docker |
 
 ## 快速开始
 
@@ -25,12 +26,15 @@ npm run server   # 后端 8787
 npm run dev      # 前端 5173
 ```
 
-打开 `http://localhost:5173/settings` 填 API Key。不填也能跑完整流程——解读会返回
-标注清楚的模拟文本，用来验证「抽牌 → 解读 → 落库 → 渲染」这条链路。
+第一次打开会停在注册页。第一个账号自动成为管理员，并可继承单机时代的记录；
+之后每个账号的牌阵、历史、额度互相独立。登录状态保持 30 天。
 
-前端必须用 `localhost` 而不是 `127.0.0.1`，Vite 只监听了 IPv6。
+模型 Key 是全站共用的，只有管理员能改：登录后进 `设置` 填。
 
-## 三个设计决定
+两个服务都监听 `0.0.0.0`，启动日志会打印本机的局域网地址——
+手机连同一个 WiFi，直接打开 `http://192.168.x.x:5173` 就能用，不用再挤在本机浏览器里。
+
+## 四个设计决定
 
 **检索用 FTS5，不用向量库。**
 语料是 109 段结构化文本，查询多是「逆位怎么读」「宫廷牌指人还是指态度」这类明确命题，
@@ -49,25 +53,32 @@ AND 命中加权 ×1.35、标题命中 ×1.45，OR 兜底。
 
 <img src="docs/assets/fan.webp" width="720" alt="扇形选牌">
 
+**身份靠会话，不靠请求头。**
+早期版本把「我是谁」存在 localStorage 里随 `X-User-Id` 头发出去，那不是认证，
+是自报家门——改一下就能读别人的历史。现在服务端签发会话：口令用 scrypt 加盐哈希，
+会话表只存 token 的 sha256，token 本身放在 httpOnly Cookie 里，前端拿不到也改不了。
+鉴权收敛在 `currentUserId()` 一处：取不到会话就抛 401，由统一错误出口转成 JSON，
+每个业务路由不用重复写「没登录怎么办」，也漏不掉。写全站配置（模型 Key）再加一层管理员判定。
+
 ## 校验
 
 ```bash
 npm run check
 ```
 
-一条命令跑完 57 项：前端类型检查与构建、后端类型检查、语料检索 10 项、
-Agent 调度 9 项、接口回归 38 项。CI 上每次推送自动执行。
+一条命令跑完 77 项：前端类型检查与构建、后端类型检查、语料检索 10 项、
+Agent 调度 9 项、接口回归 58 项（含注册、登录、越权、退出四类断言）。CI 上每次推送自动执行。
 
 接口回归用独立临时库，跑完自动清理，不碰主库。
 
 ## 项目结构
 
 ```
-src/           前端：7 个页面、10 个组件、Pinia store、API 封装
+src/           前端：8 个页面、10 个组件、Pinia store、API 封装
 server/
-  routes/      23 个 REST 与 SSE 接口
+  routes/      28 个 REST 与 SSE 接口（含认证 5 个）
   agent/       LangChain agent：解读、追问、工具注册
-  lib/         抽牌、语料检索、模型客户端、计费
+  lib/         抽牌、语料检索、模型客户端、计费、会话与口令
   lore/        109 段解读语料（markdown，段头带元信息）
   db/          迁移脚本，靠 PRAGMA user_version 递增
 scripts/       牌面素材管线、CDP 截图与调试脚本
