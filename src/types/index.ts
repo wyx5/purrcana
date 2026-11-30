@@ -112,6 +112,7 @@ export interface ApiReading {
 
 export interface ApiUser {
   id: string;
+  username: string | null;
   preferredName: string | null;
   birthDate: string | null;
   zodiac: string | null;
@@ -120,6 +121,7 @@ export interface ApiUser {
   focusAreas: string[];
   background: string | null;
   timezone: string;
+  isAdmin: boolean;
   createdAt: number;
   updatedAt: number;
 }

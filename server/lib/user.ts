@@ -1,11 +1,16 @@
 import type { Context } from 'hono';
+import { getCookie } from 'hono/cookie';
+import { HTTPException } from 'hono/http-exception';
 import { db, now, plain } from '../db/client';
+import { SESSION_COOKIE, resolveSession } from './auth';
 
-/** 单机自用的默认用户。以后接登录时，这里换成从会话里取。 */
+/** 单机时代遗留的默认用户。现在只作为「首次注册时继承历史数据」的来源，不再作为身份。 */
 export const LOCAL_USER_ID = process.env.LOCAL_USER_ID ?? 'local';
 
 export interface UserRow {
   id: string;
+  username: string | null;
+  password_hash: string | null;
   preferred_name: string | null;
   birth_date: string | null;
   zodiac: string | null;
@@ -16,12 +21,14 @@ export interface UserRow {
   background: string | null;
   timezone: string;
   is_default: number;
+  is_admin: number;
   created_at: number;
   updated_at: number;
 }
 
 export interface UserDto {
   id: string;
+  username: string | null;
   preferredName: string | null;
   birthDate: string | null;
   zodiac: string | null;
@@ -30,6 +37,7 @@ export interface UserDto {
   focusAreas: string[];
   background: string | null;
   timezone: string;
+  isAdmin: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -58,6 +66,7 @@ export function zodiacOf(birthDate: string | null | undefined): string | null {
 function toDto(row: UserRow): UserDto {
   return {
     id: row.id,
+    username: row.username,
     preferredName: row.preferred_name,
     birthDate: row.birth_date,
     zodiac: row.zodiac,
@@ -66,6 +75,7 @@ function toDto(row: UserRow): UserDto {
     focusAreas: row.focus_areas ? (JSON.parse(row.focus_areas) as string[]) : [],
     background: row.background,
     timezone: row.timezone,
+    isAdmin: row.is_admin === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -145,12 +155,41 @@ export function updateUser(id: string, patch: UserPatch): UserDto | null {
 
 /**
  * 从请求里取用户。
- * 现在只认 LOCAL_USER_ID（单机自用）；留了 x-user-id 头作为将来的多用户入口。
- * 注意：这个头没有鉴权，能被随意伪造，只有在你信任调用方（localhost）时才算安全。
+ *
+ * 身份只认会话 cookie。之前那个 x-user-id 头已经去掉——它没有任何证明力，
+ * 谁都能填成别人的 id，等于数据隔离没有锁。
+ *
+ * 取不到就抛 401，由 app.onError 统一转成 { error }。这样每个业务路由
+ * 都不用重复写「没登录怎么办」，也漏不掉。
  */
 export function currentUserId(c: Context): string {
-  const header = c.req.header('x-user-id');
-  return header && header.trim() ? header.trim() : LOCAL_USER_ID;
+  const token = getCookie(c, SESSION_COOKIE);
+  if (!token) throw new HTTPException(401, { message: '未登录' });
+
+  const userId = resolveSession(token);
+  if (!userId) throw new HTTPException(401, { message: '登录已过期，请重新登录' });
+
+  return userId;
+}
+
+/** 可选身份：登录了就返回 id，没登录返回 null。公开页面用它，不抛错。 */
+export function optionalUserId(c: Context): string | null {
+  const token = getCookie(c, SESSION_COOKIE);
+  return token ? resolveSession(token) : null;
+}
+
+export function isAdmin(userId: string): boolean {
+  const row = plain<{ is_admin: number } | undefined>(
+    db.prepare('SELECT is_admin FROM users WHERE id = ?').get(userId),
+  );
+  return row?.is_admin === 1;
+}
+
+/** 全局配置（模型 Key）只有管理员能改，普通用户只读 */
+export function requireAdmin(c: Context): string {
+  const userId = currentUserId(c);
+  if (!isAdmin(userId)) throw new HTTPException(403, { message: '只有管理员能修改这项设置' });
+  return userId;
 }
 
 export const TONE_LABELS: Record<string, string> = {

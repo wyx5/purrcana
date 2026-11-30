@@ -203,7 +203,7 @@ watch(() => route.params.spreadId, () => {
           </div>
 
           <div class="mt-6 text-center lg:text-left">
-            <!-- 手机上不铺满整行：右下角有个固定的档案爪印，铺满会被压住 -->
+            <!-- 手机上不铺满整行：右下角有个固定的账号爪印，铺满会被压住 -->
             <button @click="startDivination" :disabled="starting" class="btn-ink px-10 sm:px-12 py-3.5 text-[14px]">
               {{ starting ? '正在洗牌' : '开始占卜' }}
               <span class="text-gold-200 text-[11px]">✦</span>

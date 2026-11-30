@@ -8,17 +8,19 @@ const route = useRoute();
 /**
  * 首页的首屏就是那张整幅的图，导航和按钮都画在图里，
  * 所以首页不显示站内页眉，也不再叠页边植物——否则两套页眉会重叠。
+ * 登录页同理：还没登录，页眉上的入口一个都点不了，不如整页只留一张表单。
  */
 const isHome = computed(() => route.name === 'home');
+const isBare = computed(() => isHome.value || route.name === 'login');
 </script>
 
 <template>
   <div class="app min-h-screen flex flex-col">
     <!-- 页边水彩植物：固定图层，滚不动，像装帧的花边 -->
-    <div v-if="!isHome" class="page-frame" aria-hidden="true" />
+    <div v-if="!isBare" class="page-frame" aria-hidden="true" />
 
     <!-- ============ 页眉 ============ -->
-    <header v-if="!isHome" class="relative z-20">
+    <header v-if="!isBare" class="relative z-20">
       <div class="max-w-wide mx-auto px-4 sm:px-6 h-[74px] sm:h-[86px] flex items-center gap-3 sm:gap-8">
         <!-- 月牙 + 字标 -->
         <router-link to="/" class="group flex items-center gap-2.5 shrink-0">
@@ -82,11 +84,11 @@ const isHome = computed(() => route.name === 'home');
       </router-view>
     </main>
 
-    <!-- 本机档案切换 -->
+    <!-- 账号浮标：看我是谁、改称呼、退出登录 -->
     <UserSwitcher />
 
     <!-- ============ 页脚 ============ -->
-    <footer v-if="!isHome" class="relative z-10">
+    <footer v-if="!isBare" class="relative z-10">
       <div class="max-w-wide mx-auto px-6 pb-24 sm:pb-9 pt-6">
         <div class="flex items-center justify-center gap-3 mb-4">
           <span class="orn-line right"></span>

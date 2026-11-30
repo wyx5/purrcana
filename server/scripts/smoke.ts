@@ -1,5 +1,5 @@
 /**
- * P0 冒烟测试：验证抽牌确定性、建表、解读管道、历史注入、落库读回。
+ * P0 冒烟测试：验证抽牌确定性、建表、解读管道、历史注入、落库读回、账号与越权。
  * 使用独立数据库 data/_smoke.db，跑完自动清理，不碰主库。
  *
  * 运行：npm run smoke
@@ -219,6 +219,100 @@ check(fuHistory[0].role === 'user' && fuHistory[1].role === 'assistant', '追问
 // 级联删除：reading 删掉后 followups 跟着消失
 db.prepare('DELETE FROM readings WHERE id = ?').run('rd_fu_test');
 check(countFollowups('rd_fu_test', 1) === 0, '删除占卜后追问记录级联清除');
+
+/**
+ * 【10】账号与会话：走真实的 Hono 路由，不经过网络端口。
+ * app.request() 直接把请求喂给 handler，Set-Cookie、401、409 这些
+ * 带 HTTP 语义的行为都能验证到，比只测函数更接近线上。
+ */
+console.log('\n【10】账号、会话与越权');
+const { auth } = await import('../routes/auth');
+
+function cookieOf(res: Response): string {
+  const raw = res.headers.get('set-cookie') ?? '';
+  return raw.split(';')[0] ?? '';
+}
+
+const password = 'smoke-pass-9527';
+
+const reg = await auth.request('/register', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ username: 'smoke_user', password }),
+});
+const regBody = (await reg.json()) as {
+  user: { id: string; preferredName: string | null };
+  adoptedReadings: number;
+  isAdmin: boolean;
+};
+check(reg.status === 201, '注册返回 201', reg.status);
+check(Boolean(regBody.user), '注册直接返回用户对象');
+check(regBody.isAdmin, '首个账号自动成为管理员');
+check(regBody.adoptedReadings === 2, '首个账号继承了单机时代的 2 条占卜', regBody.adoptedReadings);
+check(
+  regBody.user.preferredName === 'smoke_user',
+  '继承历史数据时没把刚设的称呼覆盖成 null',
+  regBody.user.preferredName,
+);
+
+const cookieA = cookieOf(reg);
+check(cookieA.startsWith('purr_session='), '注册下发了会话 cookie', cookieA.slice(0, 24));
+
+// 库里存的是 token 的哈希，不是 token 本身
+const token = cookieA.slice('purr_session='.length);
+const sessRow = db.prepare('SELECT token_hash FROM sessions WHERE user_id = ?').get(
+  (regBody.user as { id: string }).id,
+) as { token_hash: string } | undefined;
+check(Boolean(sessRow) && sessRow!.token_hash !== token, '会话表只存 token 的哈希');
+
+const noCookie = await auth.request('/me');
+check(noCookie.status === 401, '无 cookie 访问 /me 得 401', noCookie.status);
+
+const me = await auth.request('/me', { headers: { cookie: cookieA } });
+check(me.status === 200, '带 cookie 访问 /me 正常', me.status);
+
+const legacyGone = db.prepare('SELECT id FROM users WHERE id = ?').get('local');
+check(!legacyGone, '迁移完成后 local 占位行已清除');
+
+const dup = await auth.request('/register', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ username: 'smoke_user', password }),
+});
+check(dup.status === 409, '重复用户名被拒（409）', dup.status);
+
+const badPass = await auth.request('/login', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ username: 'smoke_user', password: 'wrong-pass-000' }),
+});
+check(badPass.status === 401, '错误密码登录失败（401）', badPass.status);
+
+const regB = await auth.request('/register', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ username: 'smoke_user_b', password: 'another-pass-1234' }),
+});
+const regBBody = (await regB.json()) as { user: { id: string }; isAdmin: boolean; adoptedReadings: number };
+const cookieB = cookieOf(regB);
+check(regB.status === 201 && !regBBody.isAdmin, '第二个账号不是管理员');
+check(regBBody.adoptedReadings === 0, '第二个账号不继承任何历史数据');
+check(cookieB !== cookieA, '两个账号拿到的是不同会话');
+
+const meB = await auth.request('/me', { headers: { cookie: cookieB } });
+const meBBody = (await meB.json()) as { user: { id: string; username: string } };
+check(meBBody.user.id !== (regBody.user as { id: string }).id, 'B 的会话解析出的是 B 自己');
+check(meBBody.user.username === 'smoke_user_b', 'B 的会话不串到 A', meBBody.user.username);
+
+const bReadings = db
+  .prepare('SELECT COUNT(*) c FROM readings WHERE user_id = ?')
+  .get(meBBody.user.id) as { c: number };
+check(Number(bReadings.c) === 0, 'B 名下没有 A 的占卜（隔离生效）', bReadings.c);
+
+const logout = await auth.request('/logout', { method: 'POST', headers: { cookie: cookieA } });
+check(logout.status === 200, '退出登录返回 200');
+const meAfter = await auth.request('/me', { headers: { cookie: cookieA } });
+check(meAfter.status === 401, '退出后原 cookie 立即失效', meAfter.status);
 
 db.close();
 for (const suffix of ['', '-wal', '-shm']) {

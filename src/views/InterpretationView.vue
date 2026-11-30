@@ -2,6 +2,7 @@
 import { computed, ref, onMounted, nextTick } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { useTarotStore } from '../stores/tarot';
+import { useUserStore } from '../stores/user';
 import { getCardById } from '../data/tarotCards';
 import * as api from '../api/client';
 import type { FollowupMessage, InterpretPayload } from '../types';
@@ -11,6 +12,11 @@ import TarotCat from '../components/TarotCat.vue';
 const router = useRouter();
 const route = useRoute();
 const store = useTarotStore();
+const user = useUserStore();
+
+// 模型 Key 是全站共用的，没有 Key 时提示的语气按身份区分：
+// 管理员自己能填，其他人只能等管理员配。
+const keyHint = computed(() => (user.isAdmin ? '去填 Key →' : '等管理员配置 →'));
 
 // 选中要查看详情的牌
 const selectedIndex = ref<number | null>(0);
@@ -214,7 +220,7 @@ function restart() {
           to="/settings"
           class="btn-text shrink-0 !text-[11.5px] text-moss-700 mt-[3px]"
         >
-          去填 Key →
+          {{ keyHint }}
         </router-link>
       </div>
 

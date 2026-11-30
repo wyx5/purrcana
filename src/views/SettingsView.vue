@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
+import { useUserStore } from '../stores/user';
 import {
   ApiError,
   getLlmSettings,
@@ -8,10 +9,16 @@ import {
   type LlmSettings,
 } from '../api/client';
 
+const user = useUserStore();
+
 const current = ref<LlmSettings | null>(null);
 const loading = ref(true);
 const saving = ref(false);
 const testing = ref(false);
+
+// Key 是全站共用的，改它会影响所有人，所以只有管理员能写。
+// 其他人照样能看到状态（知道现在能不能正常解牌），但表单是禁用的。
+const canEdit = computed(() => user.isAdmin);
 
 // 表单里只有 key 是「不回填」的：服务端只给掩码，写回输入框等于让明文重新出现在页面上
 const keyInput = ref('');
@@ -111,7 +118,7 @@ onMounted(load);
 /** 只提交改动过的字段——缺省代表「不改」，这样留空的输入框不会误删已保存的值 */
 async function save(options: { silent?: boolean } = {}): Promise<boolean> {
   const c = current.value;
-  if (!c) return false;
+  if (!c || !canEdit.value) return false;
 
   const patch: { apiKey?: string; baseUrl?: string; model?: string } = {};
   if (keyInput.value.trim()) patch.apiKey = keyInput.value.trim();
@@ -168,6 +175,7 @@ async function test() {
 }
 
 async function clearKey() {
+  if (!canEdit.value) return;
   saving.value = true;
   notice.value = null;
   try {
@@ -224,12 +232,21 @@ async function clearKey() {
 
       <!-- 表单 -->
       <div class="panel mt-5 px-5 py-6 sm:px-8 sm:py-8">
+        <p
+          v-if="!canEdit"
+          class="mb-6 px-3.5 py-3 text-[11.5px] leading-relaxed border-l-2"
+          style="background: rgba(192, 160, 94, 0.09); border-color: #c0a05e; color: var(--ink-600)"
+        >
+          模型 Key 是全站共用的，只有管理员能修改。你看到的是当前状态，改动请联系管理员。
+        </p>
+
         <div class="space-y-6">
           <!-- Key -->
           <div>
             <div class="flex items-baseline justify-between gap-3 mb-2.5">
               <label for="llm-key" class="label-cn">API KEY</label>
               <button
+                v-if="canEdit"
                 type="button"
                 class="btn-text !text-[11px] !pb-0"
                 @click="showKey = !showKey"
@@ -242,9 +259,10 @@ async function clearKey() {
               v-model="keyInput"
               :type="showKey ? 'text' : 'password'"
               :placeholder="keyPlaceholder"
+              :disabled="!canEdit"
               autocomplete="off"
               spellcheck="false"
-              class="field px-4 py-3 text-[13px] leading-none tracking-[0.02em]"
+              class="field px-4 py-3 text-[13px] leading-none tracking-[0.02em] disabled:opacity-60 disabled:cursor-not-allowed"
               style="font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
             />
             <p class="mt-2 text-[11px] leading-relaxed text-ink-500">
@@ -260,9 +278,10 @@ async function clearKey() {
               v-model="baseUrl"
               type="url"
               placeholder="https://api.deepseek.com"
+              :disabled="!canEdit"
               autocomplete="off"
               spellcheck="false"
-              class="field px-4 py-3 text-[13px]"
+              class="field px-4 py-3 text-[13px] disabled:opacity-60 disabled:cursor-not-allowed"
               style="font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
             />
             <p class="mt-2 text-[11px] leading-relaxed text-ink-500">
@@ -278,9 +297,10 @@ async function clearKey() {
               v-model="model"
               type="text"
               placeholder="deepseek-chat"
+              :disabled="!canEdit"
               autocomplete="off"
               spellcheck="false"
-              class="field px-4 py-3 text-[13px]"
+              class="field px-4 py-3 text-[13px] disabled:opacity-60 disabled:cursor-not-allowed"
               style="font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
             />
           </div>
@@ -303,14 +323,14 @@ async function clearKey() {
         </p>
 
         <div class="mt-6 pt-5 border-t border-gold-500/25 flex flex-wrap items-center gap-3">
-          <button class="btn-ink" :disabled="saving || testing" @click="save()">
+          <button class="btn-ink" :disabled="!canEdit || saving || testing" @click="save()">
             {{ saving ? '保存中…' : '保存' }}
           </button>
-          <button class="btn-line" :disabled="saving || testing" @click="test">
+          <button class="btn-line" :disabled="!canEdit || saving || testing" @click="test">
             {{ testing ? '测试中…' : '测试连接' }}
           </button>
           <button
-            v-if="current?.keySource === 'settings'"
+            v-if="canEdit && current?.keySource === 'settings'"
             class="btn-text ml-auto"
             :disabled="saving || testing"
             @click="clearKey"
@@ -323,7 +343,7 @@ async function clearKey() {
       <!-- 说明 -->
       <div class="mt-6 px-1 space-y-3 text-[11px] leading-[1.95] text-ink-600">
         <p>
-          Key 存在本机的
+          Key 存在服务端的
           <span class="text-ink-700" style="font-family: ui-monospace, Menlo, Consolas, monospace">data/tarot.db</span>
           里，只有这台机器上的服务会读它，不会上传到别处。
         </p>
@@ -340,8 +360,8 @@ async function clearKey() {
           申请一个，创建后只显示一次。
         </p>
         <p>
-          页面上记住的是你的机器，不是账号。任何能打开这个页面的人都能改这项设置，
-          所以把服务留在本机、不要往公网暴露。
+          这项配置属于整台服务，不属于某个账号——同一个局域网里的人解牌时共用它，
+          所以只交给管理员改。解读额度按账号分别计算。
         </p>
       </div>
     </section>

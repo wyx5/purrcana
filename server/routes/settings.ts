@@ -1,11 +1,19 @@
 import { Hono } from 'hono';
 import { publicLlmConfig, updateLlmConfig, type LlmConfigPatch } from '../lib/llm';
 import { probeModel } from '../lib/deepseek';
+import { currentUserId, requireAdmin } from '../lib/user';
 
 export const settings = new Hono();
 
-/** 当前配置。只回掩码，永不回明文 key */
-settings.get('/llm', (c) => c.json(publicLlmConfig()));
+/**
+ * 模型配置是全站共用的，不属于某个用户：
+ * 读——登录后都能看（只回掩码）；
+ * 写——只有管理员。否则任何人都能换掉大家的 Key，或者把它清空。
+ */
+settings.get('/llm', (c) => {
+  currentUserId(c);
+  return c.json(publicLlmConfig());
+});
 
 /**
  * 保存配置。
@@ -14,6 +22,7 @@ settings.get('/llm', (c) => c.json(publicLlmConfig()));
  * 否则前端表单里留空（想保留原 key）会误删，这种事一次就够让人不敢再点保存。
  */
 settings.put('/llm', async (c) => {
+  requireAdmin(c);
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const patch: LlmConfigPatch = {};
 
@@ -68,6 +77,7 @@ settings.put('/llm', async (c) => {
 
 /** 测试连接：用当前已保存的配置发一次极小的请求 */
 settings.post('/llm/test', async (c) => {
+  requireAdmin(c);
   try {
     const result = await probeModel();
     return c.json({ ok: true, ...result });

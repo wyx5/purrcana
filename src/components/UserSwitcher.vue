@@ -1,12 +1,21 @@
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue';
+import { computed, ref, onMounted } from 'vue';
+import { useRouter } from 'vue-router';
 import { useUserStore } from '../stores/user';
 import { useTarotStore } from '../stores/tarot';
 
+/**
+ * 账号浮标。原来是「本机档案切换」——本质是换个 id 发请求，谁都能冒充谁。
+ * 现在账号是真的，这里就只做三件事：看我是谁、改称呼、退出登录。
+ */
 const user = useUserStore();
 const tarot = useTarotStore();
+const router = useRouter();
+
 const open = ref(false);
-const newName = ref('');
+const busy = ref(false);
+const editing = ref(false);
+const nameInput = ref('');
 
 const toneLabel = computed(() => {
   const t = user.profile?.tone;
@@ -14,46 +23,52 @@ const toneLabel = computed(() => {
 });
 
 onMounted(() => {
-  user.load();
+  user.ensureSession();
 });
 
-async function pick(id: string) {
-  if (id === user.currentId) {
-    open.value = false;
-    return;
+function toggle() {
+  open.value = !open.value;
+  if (open.value) {
+    editing.value = false;
+    nameInput.value = user.profile?.preferredName ?? '';
   }
-  await user.switchTo(id);
-  // 切换后当前这次占卜的上下文不再属于新用户，清掉并重新拉历史
-  tarot.resetDivination();
-  tarot.history = [];
-  await tarot.refreshHistory();
-  open.value = false;
 }
 
-async function create() {
-  const name = newName.value.trim();
-  if (!name) return;
-  await user.createProfile(name);
-  newName.value = '';
+async function saveName() {
+  const next = nameInput.value.trim();
+  busy.value = true;
+  await user.updateProfile({ preferredName: next || null });
+  busy.value = false;
+  editing.value = false;
+}
+
+async function signOut() {
+  busy.value = true;
+  await user.logout();
+  // 清掉上一个人留在内存里的牌阵与历史，避免退出瞬间还看得见
   tarot.resetDivination();
   tarot.history = [];
-  await tarot.refreshHistory();
+  busy.value = false;
   open.value = false;
+  router.replace('/login');
 }
 </script>
 
 <template>
-  <div class="fixed bottom-5 right-4 sm:bottom-6 sm:right-6 z-50 select-none
-              pb-[env(safe-area-inset-bottom)]">
-    <!-- 折叠态：圆形爪印章，和参考图右上角的爪印按钮同一意图 -->
+  <div
+    v-if="user.isLoggedIn"
+    class="fixed bottom-5 right-4 sm:bottom-6 sm:right-6 z-50 select-none
+           pb-[env(safe-area-inset-bottom)]"
+  >
+    <!-- 折叠态：圆形爪印章 -->
     <button
-      @click="open = !open"
+      @click="toggle"
       class="w-11 h-11 rounded-full flex items-center justify-center
              bg-paper-50/95 backdrop-blur border border-gold-500/55
              text-moss-700 shadow-paper transition-all duration-200
              hover:border-gold-500 hover:text-moss-900 hover:shadow-lift"
       :title="user.displayName"
-      aria-label="切换档案"
+      aria-label="账号"
     >
       <svg viewBox="0 0 24 24" class="w-[19px] h-[19px]" fill="none" aria-hidden="true">
         <path d="M7 9 L5 4 L9 6.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
@@ -71,51 +86,78 @@ async function create() {
              bg-paper-50 border border-moss-500/35 p-4
              shadow-[0_18px_44px_-18px_rgba(46,54,39,0.4)]"
     >
-      <div class="label-cn mb-3">切换档案</div>
-      <p class="text-[10.5px] text-ink-400 mb-3 leading-relaxed">各档案的数据彼此独立，互不可见。</p>
+      <div class="flex items-baseline justify-between mb-1">
+        <div class="label-cn">账号</div>
+        <span v-if="user.isAdmin" class="text-[9px] tracking-[0.18em] text-gold-600">管理员</span>
+      </div>
 
-      <div class="space-y-0.5 mb-3 max-h-52 overflow-y-auto">
-        <button
-          v-for="p in user.profiles"
-          :key="p.id"
-          @click="pick(p.id)"
-          class="w-full flex items-center justify-between px-2.5 py-2 rounded-sm text-[12.5px]
-                 border-l-2 transition-colors duration-150"
-          :class="p.id === user.currentId
-            ? 'border-gold-500 bg-gold-50 text-ink-800'
-            : 'border-transparent text-ink-500 hover:bg-paper-200 hover:text-ink-700'"
+      <div class="flex items-baseline gap-2 mb-3">
+        <span class="font-serif-cn text-[15px] text-ink-900 truncate">
+          {{ user.profile?.preferredName || user.username }}
+        </span>
+        <span v-if="user.profile?.preferredName" class="text-[10.5px] text-ink-400 truncate">
+          @{{ user.username }}
+        </span>
+      </div>
+
+      <!-- 改称呼：解读里会用它来称呼你 -->
+      <div v-if="editing" class="mb-3">
+        <input
+          v-model="nameInput"
+          maxlength="20"
+          placeholder="希望被怎么称呼"
+          class="field w-full px-2.5 py-1.5 text-[11.5px]"
+          @keyup.enter="saveName"
+        />
+        <div class="flex gap-2 mt-2">
+          <button
+            class="px-3 py-1 rounded-sm text-[11px] border border-gold-500/60 text-ink-700
+                   hover:bg-gold-50 transition-colors"
+            :disabled="busy"
+            @click="saveName"
+          >
+            保存
+          </button>
+          <button
+            class="px-3 py-1 rounded-sm text-[11px] text-ink-400 hover:text-ink-600"
+            @click="editing = false"
+          >
+            取消
+          </button>
+        </div>
+      </div>
+      <button
+        v-else
+        class="mb-3 text-[10.5px] text-ink-400 hover:text-gold-700 transition-colors"
+        @click="editing = true"
+      >
+        改称呼 →
+      </button>
+
+      <div class="text-[10.5px] text-ink-400 leading-relaxed mb-3">
+        语气 {{ toneLabel }}<span v-if="user.profile?.zodiac"> · {{ user.profile.zodiac }}</span>
+        <br />
+        <span class="text-ink-300">你的牌阵与历史只有你自己看得见</span>
+      </div>
+
+      <div class="pt-3 border-t border-paper-400 flex items-center justify-between">
+        <router-link
+          to="/settings"
+          class="text-[11px] text-ink-500 hover:text-gold-700 transition-colors"
+          @click="open = false"
         >
-          <span class="truncate font-serif-cn">{{ p.name }}</span>
-          <span v-if="p.id === user.currentId" class="text-[9px] tracking-[0.2em] text-gold-600">当前</span>
+          设置
+        </router-link>
+        <button
+          class="text-[11px] text-ink-500 hover:text-[#9b3b2a] transition-colors"
+          :disabled="busy"
+          @click="signOut"
+        >
+          退出登录
         </button>
       </div>
 
-      <div class="pt-3 border-t border-paper-400">
-        <div v-if="user.profile" class="text-[10.5px] text-ink-400 mb-3 leading-relaxed">
-          语气 {{ toneLabel }}<span v-if="user.profile.zodiac"> · {{ user.profile.zodiac }}</span>
-          <br />
-          <span class="text-ink-300 font-display tracking-wider">{{ user.currentId }}</span>
-        </div>
-
-        <div class="flex gap-2">
-          <input
-            v-model="newName"
-            @keyup.enter="create"
-            placeholder="新档案名字"
-            class="field flex-1 min-w-0 px-2.5 py-1.5 text-[11.5px]"
-          />
-          <button
-            @click="create"
-            class="px-3 py-1.5 rounded-sm text-[11.5px] tracking-wide shrink-0
-                   border border-ink-300 text-ink-600
-                   hover:border-gold-500 hover:text-gold-700 transition-colors"
-          >
-            新建
-          </button>
-        </div>
-
-        <p v-if="user.error" class="mt-2 text-[10.5px] text-rust-600">{{ user.error }}</p>
-      </div>
+      <p v-if="user.error" class="mt-2 text-[10.5px] text-rust-600">{{ user.error }}</p>
     </div>
   </div>
 </template>

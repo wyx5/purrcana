@@ -8,16 +8,11 @@ import type {
   UsageToday,
 } from '../types';
 
-// 这两个键名沿用旧站名 meowcana：本地存的是设备身份和过往解读的归属，
-// 改了键名等于换一台新设备，历史记录会全部读不出来。站名换了，键名不动。
-const USER_KEY = 'meowcana_user_id';
-const PROFILE_KEY = 'meowcana_profiles';
-const DEFAULT_USER = 'local';
-
-export interface LocalProfile {
-  id: string;
-  name: string;
-}
+// 身份不再存在 localStorage 里。
+//
+// 上一版把「我是谁」放在 meowcana_user_id 里、随每个请求发 X-User-Id 头，
+// 那不是认证，是自报家门——改一改就能看别人的历史。
+// 现在会话由服务端下发 httpOnly cookie，前端拿不到、改不了，也不需要知道。
 
 export class ApiError extends Error {
   status: number;
@@ -28,38 +23,34 @@ export class ApiError extends Error {
   }
 }
 
-// ---------- 本机身份 ----------
-// 单机阶段用「谁在用」来区分数据，服务端靠 X-User-Id 识别。
-// 注意：这不是认证，任何人改这个 id 都能冒充别人，服务只监听 localhost 时才安全。
-// 接真正的登录后，这里换成从 cookie/session 读取，其余代码不用动。
+// ---------- 认证 ----------
 
-export function getUserId(): string {
-  try {
-    return localStorage.getItem(USER_KEY) || DEFAULT_USER;
-  } catch {
-    return DEFAULT_USER;
-  }
+export interface AuthState {
+  hasUsers: boolean;
+  registrationOpen: boolean;
+  user: ApiUser | null;
 }
 
-export function setUserId(id: string): void {
-  localStorage.setItem(USER_KEY, id);
+export function getAuthState() {
+  return request<AuthState>('/auth/state');
 }
 
-export function listProfiles(): LocalProfile[] {
-  try {
-    const raw = localStorage.getItem(PROFILE_KEY);
-    const arr = raw ? (JSON.parse(raw) as LocalProfile[]) : [];
-    if (!arr.some((p) => p.id === DEFAULT_USER)) {
-      arr.unshift({ id: DEFAULT_USER, name: '我' });
-    }
-    return arr;
-  } catch {
-    return [{ id: DEFAULT_USER, name: '我' }];
-  }
+export function register(input: { username: string; password: string; preferredName?: string }) {
+  return request<{ user: ApiUser; adoptedReadings: number; isAdmin: boolean }>('/auth/register', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
 }
 
-export function saveProfiles(profiles: LocalProfile[]): void {
-  localStorage.setItem(PROFILE_KEY, JSON.stringify(profiles));
+export function login(input: { username: string; password: string }) {
+  return request<{ user: ApiUser }>('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function logout() {
+  return request<{ ok: boolean }>('/auth/logout', { method: 'POST' });
 }
 
 // ---------- 请求层 ----------
@@ -69,9 +60,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   try {
     res = await fetch(`/api${path}`, {
       ...init,
+      credentials: 'same-origin', // 会话 cookie 同源自动带上
       headers: {
         'Content-Type': 'application/json',
-        'X-User-Id': getUserId(),
         ...(init.headers ?? {}),
       },
     });
@@ -223,10 +214,8 @@ async function ssePost(
   try {
     res = await fetch(`/api${path}`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-User-Id': getUserId(),
-      },
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
   } catch {
