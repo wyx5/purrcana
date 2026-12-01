@@ -186,10 +186,17 @@ function persistInterpretation(
     ts,
   );
 
-  // 把摘要写回 readings，供下次同线索解读时引用
-  db.prepare('UPDATE readings SET memory_line = ? WHERE id = ?').run(
+  // 把摘要、关键词、标签写回 readings：
+  // 摘要供下次同线索解读时引用；关键词与标签供画像页聚合「最近在问什么」。
+  // 冗余一份的原因是不想每次统计都去解 payload 里那份完整的解读 JSON。
+  db.prepare(
+    'UPDATE readings SET memory_line = ?, keywords = ?, tags = ? WHERE id = ? AND user_id = ?',
+  ).run(
     result.payload.memory.line,
+    JSON.stringify(result.payload.keywords ?? []),
+    JSON.stringify(result.payload.memory.tags ?? []),
     readingId,
+    userId,
   );
 
   if (!result.mocked) recordUsage(cost, userId);

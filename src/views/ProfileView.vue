@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
+import { getInsights } from '../api/client';
 import { useUserStore } from '../stores/user';
+import type { InsightPayload } from '../types';
 import { zodiacOf } from '../utils/zodiac';
 
 /**
@@ -11,6 +13,10 @@ import { zodiacOf } from '../utils/zodiac';
  *
  * 这些字段不会参与抽牌（牌是随机的），只影响解读时模型怎么称呼你、
  * 用什么语气、从哪个角度切入。
+ *
+ * 上下两半是两种信息：上面一栏是「你填的」，下面一栏是「从记录里算出来的」。
+ * 后者不是摆设——你勾了「工作」，但八十条记录里都在问感情，
+ * 这种事自己意识不到，只有摊开来看才知道。
  */
 const user = useUserStore();
 
@@ -23,6 +29,9 @@ const background = ref('');
 const saving = ref(false);
 const savedAt = ref(0);
 const notice = ref<{ kind: 'ok' | 'error'; text: string } | null>(null);
+
+const insight = ref<InsightPayload | null>(null);
+const insightLoading = ref(true);
 
 const TONES = [
   { key: 'gentle', label: '温柔但诚实', desc: '可以缓和，但结论不软化' },
@@ -40,6 +49,42 @@ const FOCUS = [
 
 const zodiac = computed(() => zodiacOf(birthDate.value));
 const bioLeft = computed(() => 500 - background.value.length);
+
+const themes = computed(() => insight.value?.insights.themes ?? []);
+
+/** 关键词榜里去掉和方向名重复的词——上面那条已经说过了，再列一遍是占地方 */
+const topicWords = computed(() => {
+  const bucketLabels = new Set(FOCUS.map((f) => f.label));
+  return (insight.value?.insights.keywords ?? []).filter((k) => !bucketLabels.has(k.word));
+});
+
+const analyzed = computed(() => insight.value?.insights.analyzed ?? 0);
+
+/** 记录少于三条时不谈「你其实更在意什么」——样本太小，说了也是猜 */
+const drift = computed(() => {
+  if (analyzed.value < 3 || !insight.value) return null;
+  const { declaredButQuiet, quietButLoud } = insight.value.drift;
+  const labelOf = (k: string) => FOCUS.find((f) => f.key === k)?.label ?? k;
+  const top = themes.value[0];
+  if (quietButLoud.length > 0 && top) {
+    return {
+      tone: 'loud' as const,
+      text: `你在画像里没勾「${labelOf(quietButLoud[0])}」，但 ${Math.round(top.share * 100)}% 的记录都落在这个方向上。`,
+    };
+  }
+  if (declaredButQuiet.length > 0 && themes.value.length > 0) {
+    return {
+      tone: 'quiet' as const,
+      text: `你勾了「${declaredButQuiet.map(labelOf).join('、')}」，但这 ${analyzed.value} 次里有解读的记录没怎么落到这里。`,
+    };
+  }
+  return null;
+});
+
+function fmtDay(ts: number): string {
+  const d = new Date(ts);
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+}
 
 /** 模型实际会拿到的信息，用标签形式给人看一遍，省得猜 */
 const preview = computed(() => {
@@ -83,6 +128,16 @@ function toggleFocus(key: string) {
     : [...focusAreas.value, key];
 }
 
+async function loadInsight() {
+  insightLoading.value = true;
+  try {
+    insight.value = await getInsights();
+  } catch {
+    insight.value = null;
+  }
+  insightLoading.value = false;
+}
+
 async function save() {
   saving.value = true;
   notice.value = null;
@@ -98,6 +153,7 @@ async function save() {
     savedAt.value = Date.now();
     notice.value = { kind: 'ok', text: '已保存，下次解读就会用上' };
     fill();
+    loadInsight();
   } else {
     notice.value = { kind: 'error', text: user.error || '保存失败' };
   }
@@ -106,6 +162,7 @@ async function save() {
 onMounted(async () => {
   await user.ensureSession();
   fill();
+  loadInsight();
 });
 </script>
 
@@ -143,6 +200,102 @@ onMounted(async () => {
             <span v-if="i > 0" class="text-ink-300 mr-1.5">·</span>{{ p }}
           </span>
         </div>
+      </div>
+
+      <!-- 从记录里算出来的那一半 -->
+      <div class="panel mt-5 px-5 py-5 sm:px-6 sm:py-6">
+        <div class="flex items-baseline justify-between gap-3">
+          <p class="label-cn !mb-0 !pb-0">最近在问什么</p>
+          <span v-if="analyzed > 0" class="text-[10.5px] tracking-[0.04em] text-ink-400">
+            共 {{ insight?.insights.totalReadings }} 次 · {{ insight?.insights.activeDays }} 天
+          </span>
+          <span v-else class="text-[10.5px] text-ink-300">从解读记录里算</span>
+        </div>
+
+        <!-- 加载 -->
+        <div v-if="insightLoading" class="mt-4 space-y-2.5">
+          <div v-for="i in 3" :key="i" class="h-2 rounded-full bg-paper-400/50 animate-pulse"></div>
+        </div>
+
+        <!-- 有数据 -->
+        <template v-else-if="themes.length > 0">
+          <div class="mt-4 space-y-3">
+            <div v-for="t in themes" :key="t.key">
+              <div class="flex items-baseline justify-between">
+                <span class="font-serif-cn text-[12px] text-ink-800">{{ t.label }}</span>
+                <span class="text-[10.5px] tabular-nums text-ink-400">
+                  {{ Math.round(t.share * 100) }}% · {{ t.count }} 条
+                </span>
+              </div>
+              <div class="mt-1.5 h-[4px] rounded-full overflow-hidden bg-paper-400">
+                <div
+                  class="h-full rounded-full bg-gold-600"
+                  :style="{ width: `${Math.max(6, Math.round(t.share * 100))}%` }"
+                ></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 反复出现的词 -->
+          <div v-if="topicWords.length" class="mt-5 pt-4 border-t border-gold-500/20">
+            <p class="text-[10px] tracking-[0.18em] uppercase text-ink-300">Repeated</p>
+            <div class="mt-2 flex flex-wrap gap-1.5">
+              <span
+                v-for="k in topicWords.slice(0, 10)"
+                :key="k.word"
+                class="px-2 py-[3px] rounded-full border text-[10.5px]"
+                :class="
+                  k.count > 1
+                    ? 'border-gold-500/45 text-ink-700 bg-gold-500/10'
+                    : 'border-paper-400 text-ink-400'
+                "
+              >
+                {{ k.word }}<span v-if="k.count > 1" class="text-gold-700"> ×{{ k.count }}</span>
+              </span>
+            </div>
+          </div>
+
+          <!-- 填的和问的对不上 -->
+          <div
+            v-if="drift"
+            class="mt-5 pt-4 border-t border-gold-500/20 flex gap-2 items-start"
+          >
+            <span class="mt-[1px] text-[11px] text-gold-700">✦</span>
+            <p class="text-[11px] leading-[1.9] text-ink-600">
+              {{ drift.text }}
+              <span v-if="drift.tone === 'loud'" class="text-ink-400">要不要在下面勾上？</span>
+            </p>
+          </div>
+
+          <!-- 最近几次 -->
+          <div v-if="insight?.insights.recent.length" class="mt-5 pt-4 border-t border-gold-500/20">
+            <p class="text-[10px] tracking-[0.18em] uppercase text-ink-300">Recently</p>
+            <ul class="mt-2 space-y-2">
+              <li
+                v-for="r in insight.insights.recent.slice(0, 3)"
+                :key="r.id"
+                class="flex gap-2 items-baseline"
+              >
+                <span class="shrink-0 text-[10px] tabular-nums text-ink-300">
+                  {{ fmtDay(r.createdAt) }}
+                </span>
+                <router-link
+                  :to="{ name: 'interpretation', query: { reading: r.id } }"
+                  class="min-w-0 flex-1 text-[11.5px] leading-[1.75] text-ink-600 hover:text-gold-800 transition-colors truncate"
+                >
+                  {{ r.question }}
+                </router-link>
+                <span class="shrink-0 text-[10px] text-ink-300">{{ r.cards.length }} 张</span>
+              </li>
+            </ul>
+          </div>
+        </template>
+
+        <!-- 没数据 -->
+        <p v-else class="mt-4 text-[11px] leading-[1.95] text-ink-400">
+          还没有能统计的记录。抽几次牌、留下解读之后，
+          这里会开始显示你反复问到的方向——以及你勾的关注方向和实际问的对不对得上。
+        </p>
       </div>
 
       <!-- 表单 -->

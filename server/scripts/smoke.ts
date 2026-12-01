@@ -341,6 +341,166 @@ check(logout.status === 200, '退出登录返回 200');
 const meAfter = await auth.request('/me', { headers: { cookie: cookieA } });
 check(meAfter.status === 401, '退出后原 cookie 立即失效', meAfter.status);
 
+console.log('\n【12】上下文预算与折叠');
+const { estimateTokens, clip, digestFollowups } = await import('../lib/context');
+const { planReplay, addFollowup, clearDigest } = await import('../lib/followups');
+const { buildContextMessage } = await import('../agent/chat');
+
+check(estimateTokens('') === 0, '空串占用 0 token');
+const tokSample = estimateTokens('塔罗是镜子不是判决书。');
+check(tokSample >= 8 && tokSample <= 20, '十一个汉字的估算落在合理区间', tokSample);
+check(
+  estimateTokens('a'.repeat(100)) / 100 < tokSample / 11,
+  '单个英文字符比单个汉字便宜',
+);
+
+const longText = '第一句话说完了。第二句话也说完了。第三句话还没说完就到这';
+check(clip(longText, 12).endsWith('…'), '截断带省略号', clip(longText, 12));
+check(clip(longText, 12).includes('。'), '截断落在句号上，不把句子切断');
+check(!clip('短句', 10).includes('…'), '没超长就不动');
+
+const turns = Array.from({ length: 20 }, (_, i) => [
+  { role: 'user' as const, content: `第 ${i + 1} 轮的问题，我想知道这件事该怎么办才好` },
+  { role: 'assistant' as const, content: `第 ${i + 1} 轮的回答。牌面显示现在还不到动的时候，再等等看。` },
+]).flat();
+const digest = digestFollowups(turns, { maxChars: 400 });
+check(digest.length > 0, '折叠摘要非空');
+check(digest.includes('已经省略'), '超出预算时标注省略了多少轮', digest.split('\n')[0]);
+check(digest.includes('第 20 轮的问题'), '越近的轮次越优先保留');
+check(!digest.includes('第 1 轮的问题'), '最早被挤掉的是最远那轮');
+check(digestFollowups(turns, { maxChars: 1600 }).length > digest.length, '预算越大摘要越长');
+
+// 冷启动重放：最近 8 条保留原文，更早的折叠
+const uidC = 'smoke_insight_user';
+db.prepare('INSERT INTO users (id, created_at, updated_at) VALUES (?, ?, ?)').run(uidC, ts, ts);
+db.prepare(
+  `INSERT INTO readings (id, user_id, spread_id, question, seed, cards, created_at)
+   VALUES (?, ?, ?, ?, ?, ?, ?)`,
+).run('rd_replay', uidC, 'three', '重放测试', 1, JSON.stringify(drawn1), ts);
+clearDigest('rd_replay', 1);
+for (let i = 0; i < 12; i++) {
+  addFollowup(`rp_u${i}`, 'rd_replay', uidC, 1, 'user', `第 ${i + 1} 问：这件事我到底该不该主动一点`);
+  addFollowup(`rp_a${i}`, 'rd_replay', uidC, 1, 'assistant', `第 ${i + 1} 答：牌面偏静，先别急着开口，等对方先动。`);
+}
+const plan = planReplay('rd_replay', 1, { keepRaw: 8, maxDigestChars: 400 });
+check(plan.messages.length === 8, '最近 8 条保留原文', plan.messages.length);
+check(plan.folded === 16, '更早的 16 条被折叠', plan.folded);
+check(Boolean(plan.digest?.includes('第 1 问')), '摘要里留住了最早那一问');
+
+// 缓存：改掉被折叠的原文，若摘要没变说明用的是缓存
+db.prepare('UPDATE followups SET content = ? WHERE id = ?').run('被改过的内容', 'rp_u0');
+check(
+  planReplay('rd_replay', 1, { keepRaw: 8 }).digest === plan.digest,
+  '同一区间复用缓存摘要，不重算',
+);
+
+// 凯尔特十字的追问上下文不许超预算
+const celticPayload = {
+  overall: {
+    headline: '静水深流',
+    summary: '这是一段很长的整体解读。'.repeat(40),
+    energy: 'stable' as const,
+  },
+  per_card: Array.from({ length: 11 }, (_, i) => ({
+    index: i,
+    position: `位置${i}`,
+    card: `牌${i}`,
+    reversed: i % 2 === 0,
+    reading: '这张牌说的事情很长很长。'.repeat(30),
+    link: '与前一张呼应。',
+  })),
+  continuity: null,
+  advice: ['先别急', '把话说明白', '给自己一周', '记得吃饭'],
+  caution: '注意事项也写得很长。'.repeat(20),
+  keywords: ['测试'],
+  memory: { line: '这是一次测试占卜', tags: ['测试'] },
+};
+const bigCtx = buildContextMessage({
+  question: '现在该不该动',
+  spreadName: '凯尔特十字',
+  cards: drawCards(celtic, 888),
+  payload: celticPayload as never,
+});
+check(bigCtx.length <= 1800, '十一张牌的追问上下文不超 1800 字', bigCtx.length);
+check(bigCtx.includes('留意：'), '超预算时仍然保留建议与留意');
+check(!bigCtx.includes('很长很长。很长很长。'), '逐牌解读被裁到预算内');
+
+console.log('\n【13】画像洞察聚合');
+const { normalizeTag, bucketOf, distributionOf, getUserInsights, focusDrift } = await import(
+  '../lib/insights'
+);
+
+check(normalizeTag('  测试  ') === null, '噪声标签被丢掉');
+check(normalizeTag('「感情」') === '感情', '去掉书名号与引号');
+check(normalizeTag('') === null, '空标签返回 null');
+check(normalizeTag('x'.repeat(40)) === null, '过长的句子不当标签');
+
+check(bucketOf('前任')?.key === 'relationship', '「前任」归到感情');
+check(bucketOf('跳槽')?.key === 'career', '「跳槽」归到工作');
+check(bucketOf('睡眠')?.key === 'health', '「睡眠」归到身心');
+check(bucketOf('完全无关的词') === null, '归不进去就返回 null，不硬塞');
+
+const dist = distributionOf([
+  ['感情', '恋爱', '前任'],
+  ['感情', '工作'],
+  ['工作', '跳槽'],
+]);
+const rel = dist.find((d) => d.key === 'relationship');
+const car = dist.find((d) => d.key === 'career');
+check(rel?.count === 2, '同一场里的三个近义词只记一次', rel?.count);
+check(car?.count === 2, '工作方向计数正确', car?.count);
+check(Math.abs((rel?.share ?? 0) - 2 / 3) < 0.001, '占比按有标签的记录数算', rel?.share);
+
+// 真实查库：插几条带标签的记录
+const insightRows: [string, string[], string[]][] = [
+  ['rd_i1', ['前任', '复合'], ['感情', '纠结']],
+  ['rd_i2', ['异地'], ['感情']],
+  ['rd_i3', ['跳槽', '面试'], ['工作']],
+  ['rd_i4', ['测试'], ['测试']],
+  ['rd_i5', [], []],
+];
+for (const [rid, kw, tg] of insightRows) {
+  db.prepare(
+    `INSERT INTO readings (id, user_id, spread_id, question, seed, cards, keywords, tags, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    rid,
+    uidC,
+    'three',
+    '这是第几问',
+    7,
+    JSON.stringify(drawn1),
+    JSON.stringify(kw),
+    JSON.stringify(tg),
+    ts,
+  );
+}
+const ins = getUserInsights(uidC);
+check(ins.totalReadings === 6, '统计到全部 6 条记录', ins.totalReadings);
+check(ins.analyzed === 3, '只有带有效标签的 3 条进入画像', ins.analyzed);
+const insRel = ins.themes.find((t) => t.key === 'relationship');
+check(insRel?.count === 2, '感情方向命中 2 次', insRel?.count);
+check(!ins.keywords.some((k) => k.word === '测试'), '噪声词没进关键词榜');
+check(ins.recent.length === 5, '最近记录最多返回 5 条');
+check(ins.activeDays === 1, '同一天的记录只算一天', ins.activeDays);
+
+const driftOut = focusDrift(['health'], ins.themes);
+check(driftOut.declaredButQuiet.includes('health'), '勾了身心但没问过，能被识别');
+check(driftOut.quietButLoud.includes('relationship'), '问得多但没勾，能被识别');
+check(focusDrift(['relationship'], ins.themes).quietButLoud.length === 0, '勾对了就不提示');
+
+console.log('\n【14】洞察接口');
+const { users } = await import('../routes/users');
+const insRes = await users.request('/me/insights', { headers: { cookie: cookieB } });
+check(insRes.status === 200, '洞察接口登录后可用', insRes.status);
+const insBody = (await insRes.json()) as {
+  insights: { totalReadings: number };
+  buckets: unknown[];
+  drift: unknown;
+};
+check(Array.isArray(insBody.buckets) && insBody.buckets.length === 5, '返回五个固定方向');
+check(insBody.insights.totalReadings === 0, 'B 自己名下没有记录', insBody.insights.totalReadings);
+
 db.close();
 for (const suffix of ['', '-wal', '-shm']) {
   rmSync(testDb + suffix, { force: true });

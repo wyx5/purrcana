@@ -126,6 +126,40 @@ export interface ApiUser {
   updatedAt: number;
 }
 
+/** 画像洞察：从历次解读的关键词与标签聚合出来的「最近在问什么」 */
+export interface InsightTheme {
+  key: string;
+  label: string;
+  count: number;
+  share: number;
+}
+
+export interface InsightRecent {
+  id: string;
+  question: string;
+  createdAt: number;
+  cards: string[];
+  memoryLine: string | null;
+}
+
+export interface UserInsights {
+  totalReadings: number;
+  firstAt: number | null;
+  lastAt: number | null;
+  analyzed: number;
+  activeDays: number;
+  themes: InsightTheme[];
+  keywords: { word: string; count: number }[];
+  recent: InsightRecent[];
+  pace: { last7: number; prev7: number };
+}
+
+export interface InsightPayload {
+  insights: UserInsights;
+  buckets: { key: string; label: string }[];
+  drift: { declaredButQuiet: string[]; quietButLoud: string[] };
+}
+
 export interface UsageToday {
   day: string;
   calls: number;

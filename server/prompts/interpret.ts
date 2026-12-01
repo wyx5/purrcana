@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { DrawnCard, SpreadType } from '../../src/types';
 import { cardById } from '../lib/draw';
+import { clip } from '../lib/context';
 import { loreForCards } from '../lib/lore';
 import { buildProfileBlock, type ProfileFacts } from './profile';
 
@@ -141,13 +142,16 @@ export function buildUserPrompt(input: InterpretInput): string {
     .filter(Boolean)
     .join('\n\n');
 
+  // 历史每条压到一行：问题、牌、当时的结论各截一刀。
+  // memory_line 由模型写过，偶尔会写到一两百字；五条加起来就占掉大半预算，
+  // 而这里要的是「上次问的是什么、当时怎么判的」，不是上次的完整论述。
   const historyBlock =
     history.length > 0
       ? `【线索历史】（这是第 ${history.length + 1} 次占卜，请对照历史判断走向）
 ${history
   .map((h) => {
-    const outcome = h.outcome ? `｜实际结果：${h.outcome}` : '';
-    return `${h.date}｜问：${h.question}｜牌：${h.cardNames.join(' / ')}｜当时结论：${h.memoryLine ?? '（无摘要）'}${outcome}`;
+    const outcome = h.outcome ? `｜实际结果：${clip(h.outcome, 40)}` : '';
+    return `${h.date}｜问：${clip(h.question, 60)}｜牌：${h.cardNames.join(' / ')}｜当时结论：${h.memoryLine ? clip(h.memoryLine, 120) : '（无摘要）'}${outcome}`;
   })
   .join('\n')}
 

@@ -1,4 +1,4 @@
-import { createAgent } from 'langchain';
+import { createAgent, summarizationMiddleware } from 'langchain';
 import { MemorySaver } from '@langchain/langgraph';
 import { ChatOpenAI } from '@langchain/openai';
 import { AIMessage, HumanMessage } from '@langchain/core/messages';
@@ -7,7 +7,8 @@ import { isMockMode } from '../lib/deepseek';
 import { getLlmConfig, getLlmVersion } from '../lib/llm';
 import { calcCost, recordUsage } from '../lib/cost';
 import { cardById } from '../lib/draw';
-import { addFollowup, countFollowups, listFollowups } from '../lib/followups';
+import { clip, THREAD_TTL_MS } from '../lib/context';
+import { addFollowup, countFollowups, planReplay } from '../lib/followups';
 import { createTarotTools } from './tools';
 import { buildProfileBlock, type ProfileFacts } from '../prompts/profile';
 import type { DrawnCard } from '../../src/types';
@@ -39,6 +40,39 @@ const CHAT_SYSTEM_PROMPT = `你是「普尔卡纳」的塔罗解读师，一只�
 8. 直接输出回答正文，不要输出思考过程或计划。`;
 
 const CHAT_MAX_TOKENS = 1500;
+
+/**
+ * 上下文预算。三处上限，对应三种膨胀：
+ *
+ * - 首轮事实（CHAT_CONTEXT_MAX_CHARS）：十张牌的凯尔特十字，逐牌解读全塞进去两千字起
+ * - 多轮对话（CHAT_SUMMARY_*）：checkpointer 里的历史只增不减，二十轮后每问一句都在重发全部
+ * - 进程内存（CHAT_MAX_THREADS）:每场占卜一份对话状态，不清理就会一直涨
+ */
+const CHAT_CONTEXT_MAX_CHARS = 1800;
+const CARD_READING_CHARS = 108;
+const OVERALL_SUMMARY_CHARS = 260;
+const ADVICE_MAX_ITEMS = 4;
+const ADVICE_CHARS = 54;
+const CAUTION_CHARS = 90;
+
+/** 触发摘要：要么 4000 token，要么 16 条消息；保留最近 8 条原文 */
+const CHAT_SUMMARY_TRIGGER_TOKENS = 4000;
+const CHAT_SUMMARY_TRIGGER_MESSAGES = 16;
+const CHAT_KEEP_MESSAGES = 8;
+
+/** 冷启动重放：最近 8 条原样，更早的折叠 */
+const REPLAY_KEEP_RAW = 8;
+const REPLAY_DIGEST_CHARS = 700;
+
+const CHAT_MAX_THREADS = 200;
+
+/** 摘要用独立的低温度实例：它是压缩，不是创作 */
+const SUMMARY_PROMPT = `把下面这段塔罗追问对话压缩成要点。
+
+保留：用户问过什么、已经给出的判断、用户自己交代的事实（时间、人物、做过的决定）。
+删去：论证过程、重复的安慰、牌义解释。
+不要加入新的推断，不要写成总结陈词。
+用第三人称陈述，控制在 200 字以内。`;
 
 export interface ChatContext {
   question: string;
@@ -76,11 +110,24 @@ export type ChatEvent =
 interface ChatAgentBundle {
   agent: Awaited<ReturnType<typeof createAgent>>;
   checkpointer: MemorySaver;
+  /**
+   * 这份 checkpointer 里各对话最后一次被用到的时间。
+   *
+   * 必须跟着 bundle 走、不能全进程共用一张表：checkpointer 是按用户分开的，
+   * 共用一张表就会出现「A 的清理循环拿到 B 的 thread id，去 B 的 checkpointer 里
+   * 删一个不存在的 thread」——删不掉，还顺手把 A 从跟踪表里抹掉了，A 那份状态
+   * 从此没人管。
+   */
+  threads: Map<string, number>;
   version: number;
 }
 const chatAgentCache = new Map<string, ChatAgentBundle>();
 
-function buildChatAgent(userId: string, checkpointer: MemorySaver): ChatAgentBundle {
+function buildChatAgent(
+  userId: string,
+  checkpointer: MemorySaver,
+  threads: Map<string, number>,
+): ChatAgentBundle {
   const cfg = getLlmConfig();
   const model = new ChatOpenAI({
     model: cfg.model,
@@ -93,14 +140,42 @@ function buildChatAgent(userId: string, checkpointer: MemorySaver): ChatAgentBun
     timeout: 90_000,
   });
 
+  // 摘要用同一个模型、低温度：它是压缩原文，不该有发挥空间
+  const summaryModel = new ChatOpenAI({
+    model: cfg.model,
+    apiKey: cfg.apiKey,
+    configuration: {
+      baseURL: cfg.baseUrl,
+    },
+    temperature: 0,
+    maxTokens: 600,
+    timeout: 60_000,
+  });
+
   const agent = createAgent({
     model,
     tools: createTarotTools(userId),
     systemPrompt: CHAT_SYSTEM_PROMPT,
     checkpointer,
+    /**
+     * 对话超过阈值就把旧消息折成摘要。这一步在每次模型调用前执行，
+     * 所以冷启动重放出来的长历史也一样会被它压下去——重放条数只管
+     * 「读多少行」，这里管「最终发多少 token」。
+     */
+    middleware: [
+      summarizationMiddleware({
+        model: summaryModel,
+        trigger: [
+          { tokens: CHAT_SUMMARY_TRIGGER_TOKENS, messages: 4 },
+          { messages: CHAT_SUMMARY_TRIGGER_MESSAGES },
+        ],
+        keep: { messages: CHAT_KEEP_MESSAGES },
+        summaryPrompt: SUMMARY_PROMPT,
+      }),
+    ],
   });
 
-  return { agent, checkpointer, version: getLlmVersion() };
+  return { agent, checkpointer, threads, version: getLlmVersion() };
 }
 
 export function getChatAgent(userId: string): ChatAgentBundle {
@@ -108,41 +183,69 @@ export function getChatAgent(userId: string): ChatAgentBundle {
   const hit = chatAgentCache.get(userId);
   if (hit && hit.version === version) return hit;
 
-  const bundle = buildChatAgent(userId, hit?.checkpointer ?? new MemorySaver());
+  // 换 key 只重建 agent，checkpointer 与跟踪表沿用旧的那份
+  const bundle = buildChatAgent(
+    userId,
+    hit?.checkpointer ?? new MemorySaver(),
+    hit?.threads ?? new Map(),
+  );
   chatAgentCache.set(userId, bundle);
   return bundle;
 }
 
-/** 首轮追问时注入的场景说明：把牌面事实和已生成的解读交给模型 */
-function buildContextMessage(ctx: ChatContext): string {
-  const cardLines = ctx.cards
-    .map((d, i) => {
-      const card = cardById(d.cardId);
-      const name = card ? card.nameZh : `未知牌(${d.cardId})`;
-      return `${i + 1}. 位置「${d.positionMeaning}」· ${name} · ${d.isReversed ? '逆位' : '正位'}`;
-    })
-    .join('\n');
-
-  const perCard = ctx.payload.per_card
-    .map((p) => `${p.card}（${p.reversed ? '逆' : '正'}）· ${p.position}：${p.reading}`)
-    .join('\n');
-
+/**
+ * 首轮追问时注入的场景说明：把牌面事实和已生成的解读交给模型。
+ *
+ * 逐牌解读按字数裁剪——凯尔特十字十张牌，原样塞进来单这一段就两千多字，
+ * 而模型要回答的是「现在该不该主动联系」，不需要每张牌的完整论述。
+ * 超预算时再压一道：把每张压到七十字，事实和判断都还在。
+ *
+ * 导出是为了让 smoke 能直接量它的长度——这是「凯尔特十字追问不会把上下文撑爆」
+ * 唯一可自动验证的地方。
+ */
+export function buildContextMessage(ctx: ChatContext): string {
   const profileBlock = buildProfileBlock(ctx.profile);
 
-  return `${profileBlock ? `${profileBlock}\n\n` : ''}【本场占卜】
+  const render = (readingChars: number): string => {
+    const cardLines = ctx.cards
+      .map((d, i) => {
+        const card = cardById(d.cardId);
+        const name = card ? card.nameZh : `未知牌(${d.cardId})`;
+        return `${i + 1}. 位置「${d.positionMeaning}」· ${name} · ${d.isReversed ? '逆位' : '正位'}`;
+      })
+      .join('\n');
+
+    const perCard = ctx.payload.per_card
+      .map(
+        (p) =>
+          `${p.card}（${p.reversed ? '逆' : '正'}）· ${p.position}：${clip(p.reading, readingChars)}`,
+      )
+      .join('\n');
+
+    const advice = ctx.payload.advice
+      .slice(0, ADVICE_MAX_ITEMS)
+      .map((a) => clip(a, ADVICE_CHARS))
+      .join('；');
+
+    return `${profileBlock ? `${profileBlock}\n\n` : ''}【本场占卜】
 问题：${ctx.question}
 牌阵：${ctx.spreadName}
 抽到的牌：
 ${cardLines}
 
 【已给出的解读要点】
-整体：${ctx.payload.overall.headline} —— ${ctx.payload.overall.summary}
+整体：${ctx.payload.overall.headline} —— ${clip(ctx.payload.overall.summary, OVERALL_SUMMARY_CHARS)}
 逐牌：
 ${perCard}
-建议：${ctx.payload.advice.join('；')}
-留意：${ctx.payload.caution}
+建议：${advice}
+留意：${clip(ctx.payload.caution, CAUTION_CHARS)}
 
 以上是本次解读的事实基础。用户接下来会就这个牌面继续提问。`;
+  };
+
+  const full = render(CARD_READING_CHARS);
+  if (full.length <= CHAT_CONTEXT_MAX_CHARS) return full;
+  return render(70);
 }
 
 function toolDetail(name: string, input: unknown): string {
@@ -172,6 +275,47 @@ function collectUsage(meta: StreamMeta, ev: { data?: { output?: unknown } }): vo
 }
 
 /**
+ * 清理内存里的对话状态：先按空闲超时，再按数量上限兜底。
+ *
+ * 只看自己这份 bundle 的跟踪表。checkpointer 是按用户分开的，
+ * 拿别人的 thread id 去自己的 checkpointer 里删，什么也删不掉，
+ * 却会把对方从跟踪表里抹掉——那份状态从此没人回收。
+ *
+ * 清掉不等于丢对话：followups 表还在，下次追问会从表里重放。
+ */
+async function sweepThreads(
+  bundle: ChatAgentBundle,
+  options: { ttlMs?: number; maxThreads?: number } = {},
+): Promise<string[]> {
+  const { ttlMs = THREAD_TTL_MS, maxThreads = CHAT_MAX_THREADS } = options;
+  const ts = Date.now();
+  const seen = bundle.threads;
+
+  const expiredIds = new Set(
+    [...seen.entries()].filter(([, at]) => ts - at > ttlMs).map(([id]) => id),
+  );
+  const alive = [...seen.entries()]
+    .filter(([id]) => !expiredIds.has(id))
+    .sort((a, b) => a[1] - b[1]);
+
+  const overflow = Math.max(0, alive.length - maxThreads);
+  const victims = [...expiredIds, ...alive.slice(0, overflow).map(([id]) => id)];
+
+  for (const threadId of victims) {
+    await bundle.checkpointer.deleteThread(threadId);
+    seen.delete(threadId);
+  }
+  return victims;
+}
+
+/** 供测试与调试：当前进程里记着多少场对话（所有用户合计） */
+export function trackedThreadCount(): number {
+  let total = 0;
+  for (const bundle of chatAgentCache.values()) total += bundle.threads.size;
+  return total;
+}
+
+/**
  * 追问的流式执行。
  * 事件流：progress（工具调用）→ delta（正文片段）→ done（完整结果）。
  * 对话状态由 checkpointer 维护；重启后从 followups 表重放历史重建。
@@ -192,7 +336,8 @@ export async function* followUpStream(input: FollowUpInput): AsyncGenerator<Chat
     return;
   }
 
-  const { agent, checkpointer } = getChatAgent(userId);
+  const bundle = getChatAgent(userId);
+  const { agent, checkpointer } = bundle;
   const threadId = `chat:${readingId}:v${version}`;
   const config = {
     version: 'v2' as const,
@@ -205,13 +350,33 @@ export async function* followUpStream(input: FollowUpInput): AsyncGenerator<Chat
 
   const messages: BaseMessage[] = [];
   if (!checkpoint) {
-    // 冷启动：注入牌面上下文 + 表里的历史对话（服务重启后的重建路径）
+    // 冷启动：注入牌面上下文 + 表里的历史对话（服务重启后的重建路径）。
+    // 历史不整段重放：最近几条给原文，更早的压成要点——既留住「第三轮就说过
+    // 已经决定了」这类关键事实，又不把五十轮问答原样发一遍。
     messages.push(new HumanMessage(buildContextMessage(context)));
-    for (const h of listFollowups(readingId, version)) {
+    const plan = planReplay(readingId, version, {
+      keepRaw: REPLAY_KEEP_RAW,
+      maxDigestChars: REPLAY_DIGEST_CHARS,
+    });
+    if (plan.digest) {
+      messages.push(
+        new HumanMessage(
+          `【更早的对话（要点整理，不是原话）】\n${plan.digest}\n\n以上已经聊过，不必重述。`,
+        ),
+      );
+    }
+    for (const h of plan.messages) {
       messages.push(h.role === 'user' ? new HumanMessage(h.content) : new AIMessage(h.content));
     }
   }
   messages.push(new HumanMessage(question));
+
+  bundle.threads.set(threadId, Date.now());
+  // 顺手清一次：数量小，每次多跑一遍循环的开销可以忽略，省得另做定时器
+  const swept = await sweepThreads(bundle);
+  if (swept.length > 0) {
+    console.log(`[chat] 清理了 ${swept.length} 份闲置的对话状态`);
+  }
 
   addFollowup(`fu-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, readingId, userId, version, 'user', question);
 

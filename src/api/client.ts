@@ -4,6 +4,7 @@ import type {
   ApiUser,
   DrawnCard,
   FollowupMessage,
+  InsightPayload,
   InterpretPayload,
   UsageToday,
 } from '../types';
@@ -122,6 +123,11 @@ export function clearReadings() {
 
 export function getMe() {
   return request<{ user: ApiUser; created: boolean }>('/users/me');
+}
+
+/** 画像洞察：聚合历次解读的关键词与标签，看最近在问什么 */
+export function getInsights() {
+  return request<InsightPayload>('/users/me/insights');
 }
 
 export function updateMe(patch: Record<string, unknown>) {

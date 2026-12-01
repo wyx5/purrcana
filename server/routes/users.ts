@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { currentUserId, ensureUser, getUser, updateUser, type UserPatch } from '../lib/user';
+import { focusDrift, getUserInsights, INSIGHT_BUCKETS } from '../lib/insights';
 
 export const users = new Hono();
 
@@ -7,6 +8,22 @@ export const users = new Hono();
 users.get('/me', (c) => {
   const { user, created } = ensureUser(currentUserId(c));
   return c.json({ user, created });
+});
+
+/**
+ * 画像洞察：最近在问什么。
+ *
+ * 和 /me 分开是因为它要扫全表——画像页每次打开都算一遍没必要，
+ * 前端可以只在切到「最近」那一栏时拉一次。
+ */
+users.get('/me/insights', (c) => {
+  const { user } = ensureUser(currentUserId(c));
+  const insights = getUserInsights(user.id);
+  return c.json({
+    insights,
+    buckets: INSIGHT_BUCKETS,
+    drift: focusDrift(user.focusAreas, insights.themes),
+  });
 });
 
 /** 更新画像：只改传了的字段 */
