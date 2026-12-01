@@ -3,6 +3,7 @@ import { ChatOpenAI } from '@langchain/openai';
 import { InterpretSchema, type InterpretInput, type InterpretPayload } from '../prompts/interpret';
 import { cardById } from '../lib/draw';
 import { loreForCards } from '../lib/lore';
+import { buildProfileBlock } from '../prompts/profile';
 import { getLlmConfig, getLlmVersion } from '../lib/llm';
 import { LOCAL_USER_ID } from '../lib/user';
 import { createTarotTools } from './tools';
@@ -107,7 +108,11 @@ function buildAgentPrompt(input: InterpretInput): string {
           .join('\n\n')}\n`
       : '';
 
-  return `【问题】${question}
+  // 画像放在最前面：先知道对方是谁，再读问题，称呼和语气才不会跑偏
+  const profileBlock = buildProfileBlock(input.profile);
+  const profileLine = profileBlock ? `${profileBlock}\n\n` : '';
+
+  return `${profileLine}【问题】${question}
 【牌阵】${spread.name}，共 ${spread.cardCount} 张
 
 【抽到的牌】（按位置顺序）

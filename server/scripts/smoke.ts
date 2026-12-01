@@ -225,7 +225,34 @@ check(countFollowups('rd_fu_test', 1) === 0, '删除占卜后追问记录级联�
  * app.request() 直接把请求喂给 handler，Set-Cookie、401、409 这些
  * 带 HTTP 语义的行为都能验证到，比只测函数更接近线上。
  */
-console.log('\n【10】账号、会话与越权');
+console.log('\n【10】用户画像进入 prompt');
+const { buildProfileBlock } = await import('../prompts/profile');
+const { buildUserPrompt, PROMPT_VERSION } = await import('../prompts/interpret');
+
+check(PROMPT_VERSION === 'v2', 'prompt 版本随画像块升到 v2', PROMPT_VERSION);
+check(buildProfileBlock(null) === '', '没有画像时生成空串，不占 token');
+check(buildProfileBlock({ tone: 'gentle' }) === '', '默认语气不算「填过画像」');
+
+const blockA = buildProfileBlock({
+  preferredName: '小满',
+  zodiac: '天蝎座',
+  tone: 'direct',
+  focusAreas: ['relationship', 'career'],
+  background: '在上海做视觉设计，去年换过一次工作。',
+});
+check(blockA.includes('称呼：小满'), '画像块写明称呼');
+check(blockA.includes('感情关系') && blockA.includes('工作与事业的走向'), '关注方向翻成中文');
+check(blockA.includes('不要把背景当做') || blockA.includes('不要把背景当成'), '背景被标为参照而非前提');
+
+const baseInput = { question: '该不该主动联系他', spread: three, drawn: drawn1, history: [] };
+const promptA = buildUserPrompt({ ...baseInput, profile: { preferredName: '小满' } });
+const promptB = buildUserPrompt({ ...baseInput, profile: { preferredName: '阿枝' } });
+check(promptA.startsWith('【关于提问的人】'), '画像块排在 prompt 最前面');
+check(promptA.includes('小满') && !promptA.includes('阿枝'), 'A 的 prompt 只有 A 的称呼');
+check(promptB.includes('阿枝') && !promptB.includes('小满'), 'B 的 prompt 只有 B 的称呼');
+check(!buildUserPrompt(baseInput).includes('【关于提问的人】'), '没填画像时不插空块');
+
+console.log('\n【11】账号、会话与越权');
 const { auth } = await import('../routes/auth');
 
 function cookieOf(res: Response): string {

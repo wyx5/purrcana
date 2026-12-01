@@ -46,11 +46,11 @@ const isBare = computed(() => isHome.value || route.name === 'login');
         <!-- 导航：星芒分隔 -->
         <nav class="flex items-center gap-1 sm:gap-3.5 shrink-0 whitespace-nowrap ml-auto sm:ml-0
                     text-[10.5px] sm:text-[13px] tracking-[0.02em] sm:tracking-[0.14em]">
-          <router-link to="/" class="nav-link">首页</router-link>
-          <span class="orn-star opacity-60">✦</span>
           <router-link to="/tarot" class="nav-link">塔罗</router-link>
           <span class="orn-star opacity-60">✦</span>
           <router-link to="/history" class="nav-link">过往</router-link>
+          <span class="orn-star opacity-60">✦</span>
+          <router-link to="/profile" class="nav-link">画像</router-link>
           <span class="orn-star opacity-60">✦</span>
           <router-link to="/about" class="nav-link">关于</router-link>
           <span class="orn-star opacity-60">✦</span>

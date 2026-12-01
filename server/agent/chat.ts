@@ -9,6 +9,7 @@ import { calcCost, recordUsage } from '../lib/cost';
 import { cardById } from '../lib/draw';
 import { addFollowup, countFollowups, listFollowups } from '../lib/followups';
 import { createTarotTools } from './tools';
+import { buildProfileBlock, type ProfileFacts } from '../prompts/profile';
 import type { DrawnCard } from '../../src/types';
 import type { InterpretPayload } from '../prompts/interpret';
 
@@ -44,6 +45,8 @@ export interface ChatContext {
   spreadName: string;
   cards: DrawnCard[];
   payload: InterpretPayload;
+  /** 用户画像：首轮追问时随场景说明一起注入，多轮对话里只出现一次 */
+  profile?: ProfileFacts | null;
 }
 
 export interface FollowUpInput {
@@ -124,7 +127,9 @@ function buildContextMessage(ctx: ChatContext): string {
     .map((p) => `${p.card}（${p.reversed ? '逆' : '正'}）· ${p.position}：${p.reading}`)
     .join('\n');
 
-  return `【本场占卜】
+  const profileBlock = buildProfileBlock(ctx.profile);
+
+  return `${profileBlock ? `${profileBlock}\n\n` : ''}【本场占卜】
 问题：${ctx.question}
 牌阵：${ctx.spreadName}
 抽到的牌：

@@ -2,8 +2,10 @@ import { z } from 'zod';
 import type { DrawnCard, SpreadType } from '../../src/types';
 import { cardById } from '../lib/draw';
 import { loreForCards } from '../lib/lore';
+import { buildProfileBlock, type ProfileFacts } from './profile';
 
-export const PROMPT_VERSION = 'v1';
+/** v2：用户画像块进入 prompt（称呼、关注方向、长期背景、表达偏好） */
+export const PROMPT_VERSION = 'v2';
 
 /** 模型必须严格遵守的输出结构 */
 export const InterpretSchema = z.object({
@@ -59,6 +61,8 @@ export interface InterpretInput {
   threadId?: string | null;
   /** 用户 id，agent 版用它隔离用量统计；pipeline 版忽略 */
   userId?: string;
+  /** 用户画像：决定称呼、语气与切入角度。缺省时不生成画像块 */
+  profile?: ProfileFacts | null;
 }
 
 export const SYSTEM_PROMPT = `你是「普尔卡纳」的塔罗解读师，一只活了三百年的暹罗猫。说话温柔、偶尔用"喵"收尾，但从不为了讨好而说违心话。
@@ -110,6 +114,7 @@ export function buildUserPrompt(input: InterpretInput): string {
   const { question, spread, drawn, history } = input;
 
   const positions = spread.positions.map((p) => `${p.index + 1}.${p.meaning}`).join('｜');
+  const profileBlock = buildProfileBlock(input.profile);
 
   // 读法要点从语料库按牌号精确取（pipeline 版没有工具，只能预先注入）
   const notes = new Map(
@@ -149,7 +154,9 @@ ${history
 请把本次牌面与历史相比的变化写进 continuity 字段。`
       : `【线索历史】无（这是第一次占卜），continuity 字段填 null。`;
 
-  return `【问题】${question}
+  const profileLine = profileBlock ? `${profileBlock}\n\n` : '';
+
+  return `${profileLine}【问题】${question}
 【牌阵】${spread.name}，共 ${spread.cardCount} 张，各位置含义：${positions}
 
 【抽到的牌】

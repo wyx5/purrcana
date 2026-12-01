@@ -9,7 +9,7 @@ import { interpretReading, isMockMode } from '../lib/deepseek';
 import { interpretWithAgent, interpretWithAgentStream } from '../agent/interpret';
 import { followUpStream } from '../agent/chat';
 import { calcCost, getUsageToday, recordUsage } from '../lib/cost';
-import { currentUserId, ensureUser } from '../lib/user';
+import { currentUserId, ensureUser, getUser } from '../lib/user';
 import { listFollowups } from '../lib/followups';
 import { PROMPT_VERSION } from '../prompts/interpret';
 import type { InterpretInput, InterpretPayload } from '../prompts/interpret';
@@ -148,6 +148,7 @@ async function prepareInterpret(c: Context, force: boolean, id: string): Promise
       history,
       threadId: reading.thread_id,
       userId,
+      profile: getUser(userId),
     },
     version: versionRow.v + 1,
     engine: resolveEngine(),
@@ -365,6 +366,7 @@ async function prepareFollowup(
       spreadName: spread.name,
       cards: JSON.parse(reading.cards) as DrawnCard[],
       payload: interp.payload,
+      profile: getUser(userId),
     },
   };
 }

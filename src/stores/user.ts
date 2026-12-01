@@ -112,12 +112,14 @@ export const useUserStore = defineStore('user', () => {
     }
   }
 
-  async function updateProfile(patch: Record<string, unknown>) {
+  async function updateProfile(patch: Record<string, unknown>): Promise<boolean> {
     try {
       const { user } = await updateMe(patch);
       profile.value = user;
+      return true;
     } catch (e) {
       error.value = e instanceof Error ? e.message : '保存失败';
+      return false;
     }
   }
 

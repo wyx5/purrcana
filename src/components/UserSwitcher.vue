@@ -141,13 +141,22 @@ async function signOut() {
       </div>
 
       <div class="pt-3 border-t border-paper-400 flex items-center justify-between">
-        <router-link
-          to="/settings"
-          class="text-[11px] text-ink-500 hover:text-gold-700 transition-colors"
-          @click="open = false"
-        >
-          设置
-        </router-link>
+        <div class="flex items-center gap-3">
+          <router-link
+            to="/profile"
+            class="text-[11px] text-ink-500 hover:text-gold-700 transition-colors"
+            @click="open = false"
+          >
+            画像
+          </router-link>
+          <router-link
+            to="/settings"
+            class="text-[11px] text-ink-500 hover:text-gold-700 transition-colors"
+            @click="open = false"
+          >
+            设置
+          </router-link>
+        </div>
         <button
           class="text-[11px] text-ink-500 hover:text-[#9b3b2a] transition-colors"
           :disabled="busy"
