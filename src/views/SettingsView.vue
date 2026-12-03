@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
+import { useRouter } from 'vue-router';
 import { useUserStore } from '../stores/user';
+import { useTarotStore } from '../stores/tarot';
 import {
   ApiError,
   getLlmSettings,
@@ -10,6 +12,8 @@ import {
 } from '../api/client';
 
 const user = useUserStore();
+const tarot = useTarotStore();
+const router = useRouter();
 
 const current = ref<LlmSettings | null>(null);
 const loading = ref(true);
@@ -196,6 +200,25 @@ async function clearKey() {
     saving.value = false;
   }
 }
+
+// 退出放在设置页，是因为它是账号级操作，不该藏进右下角那个小浮标里。
+// 浮标位置低、面板窄，「退出」又只是一行 11px 灰字，很多人根本找不到。
+const signingOut = ref(false);
+
+async function signOut() {
+  if (signingOut.value) return;
+  signingOut.value = true;
+  try {
+    await user.logout();
+    // 清掉内存里的牌阵与历史，避免下一个登录的人瞬间看到上一个人的东西
+    tarot.resetDivination();
+    tarot.history = [];
+    await router.replace('/login');
+  } finally {
+    // 退出失败也要把按钮放开，不然这个页面就废了
+    signingOut.value = false;
+  }
+}
 </script>
 
 <template>
@@ -363,6 +386,41 @@ async function clearKey() {
           这项配置属于整台服务，不属于某个账号——同一个局域网里的人解牌时共用它，
           所以只交给管理员改。解读额度按账号分别计算。
         </p>
+      </div>
+
+      <!-- 账号 -->
+      <div class="panel mt-8 px-5 py-5 sm:px-8 sm:py-6">
+        <div class="flex items-baseline justify-between gap-3">
+          <p class="label-cn">当前账号</p>
+          <span v-if="user.isAdmin" class="text-[9px] tracking-[0.18em] text-gold-600">管理员</span>
+        </div>
+
+        <p class="mt-2 font-serif-cn text-[15px] tracking-[0.06em] text-ink-900 truncate">
+          {{ user.displayName }}
+        </p>
+        <p class="mt-1 text-[11px] leading-relaxed text-ink-400">
+          <span v-if="user.username">@{{ user.username }} · </span>登录状态保持 30 天，退出后这台设备要重新登录。
+        </p>
+
+        <div class="mt-5 pt-4 border-t border-gold-500/25 flex items-center justify-between gap-3">
+          <router-link
+            to="/profile"
+            class="text-[11.5px] text-ink-500 hover:text-gold-700 transition-colors"
+          >
+            编辑画像 →
+          </router-link>
+          <button
+            class="px-4 py-2 rounded-sm text-[11.5px] border transition-colors
+                   border-[#9b3b2a]/40 text-[#9b3b2a] hover:bg-[#9b3b2a]/[0.06]
+                   disabled:opacity-50 disabled:cursor-not-allowed"
+            :disabled="signingOut"
+            @click="signOut"
+          >
+            {{ signingOut ? '正在退出…' : '退出登录' }}
+          </button>
+        </div>
+
+        <p v-if="user.error" class="mt-3 text-[11px]" style="color: #9b3b2a">{{ user.error }}</p>
       </div>
     </section>
   </div>

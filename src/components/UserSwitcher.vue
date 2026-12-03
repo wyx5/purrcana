@@ -43,14 +43,18 @@ async function saveName() {
 }
 
 async function signOut() {
+  if (busy.value) return;
   busy.value = true;
-  await user.logout();
-  // 清掉上一个人留在内存里的牌阵与历史，避免退出瞬间还看得见
-  tarot.resetDivination();
-  tarot.history = [];
-  busy.value = false;
-  open.value = false;
-  router.replace('/login');
+  try {
+    await user.logout();
+    // 清掉上一个人留在内存里的牌阵与历史，避免退出瞬间还看得见
+    tarot.resetDivination();
+    tarot.history = [];
+    open.value = false;
+    await router.replace('/login');
+  } finally {
+    busy.value = false;
+  }
 }
 </script>
 
@@ -158,11 +162,13 @@ async function signOut() {
           </router-link>
         </div>
         <button
-          class="text-[11px] text-ink-500 hover:text-[#9b3b2a] transition-colors"
+          class="px-2.5 py-1 rounded-sm text-[11px] border border-paper-400 text-ink-600
+                 transition-colors hover:border-[#9b3b2a]/45 hover:text-[#9b3b2a]
+                 disabled:opacity-50 disabled:cursor-not-allowed"
           :disabled="busy"
           @click="signOut"
         >
-          退出登录
+          {{ busy ? '退出中…' : '退出登录' }}
         </button>
       </div>
 
